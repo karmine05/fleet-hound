@@ -844,6 +844,17 @@ func toAnySlice(ms []map[string]any) []any {
 // argument was unused and is dropped. ServiceUnavailable/auth errors abort
 // and are returned (caller must not advance the watermark); per-chunk
 // failures are recorded in FailedSoftwareHostIDs.
+// hostTeamField reads one host row's fleet assignment: Fleet 5 renamed the
+// host fields team_id/team_name to fleet_id/fleet_name. The graph keeps the
+// team_* property names, so the rename stops at this boundary; the team_*
+// fallback keeps Fleet 4 rows working.
+func hostTeamField(host map[string]any, fleetKey, teamKey string) any {
+	if v := host[fleetKey]; v != nil {
+		return v
+	}
+	return host[teamKey]
+}
+
 func (in *Ingestion) CreateGraphRelationships(ctx context.Context, hosts iter.Seq[map[string]any], globalUsers []map[string]any) error {
 	start := time.Now()
 	nowISO := pyISO(time.Now().UTC(), true)
@@ -929,8 +940,8 @@ func (in *Ingestion) CreateGraphRelationships(ctx context.Context, hosts iter.Se
 			"platform":        host["platform"],
 			"ip":              host["primary_ip"],
 			"last_seen":       host["seen_time"],
-			"team_id":         host["team_id"],
-			"team_name":       host["team_name"],
+			"team_id":         hostTeamField(host, "fleet_id", "team_id"),
+			"team_name":       hostTeamField(host, "fleet_name", "team_name"),
 			"last_ingest_iso": nowISO,
 		}
 		users := extractUserIdentifiers(host)

@@ -156,7 +156,13 @@ func (c *ScriptClient) Me(ctx context.Context) (*Identity, error) {
 	user, _ := data["user"].(map[string]any)
 	id := &Identity{TeamRoles: map[int64]string{}}
 	id.GlobalRole, _ = user["global_role"].(string)
-	for _, t := range objects(user["teams"]) {
+	// Fleet 5 renamed teams to fleets: /me answers user.fleets, not user.teams
+	// (upgrade guide: "teams → fleets" in requests, responses and parameters).
+	fleetList := user["fleets"]
+	if fleetList == nil {
+		fleetList = user["teams"] // Fleet 4
+	}
+	for _, t := range objects(fleetList) {
 		tid, ok := graphdb.AsInt64(t["id"])
 		role, _ := t["role"].(string)
 		if ok && t["id"] != nil && role != "" {

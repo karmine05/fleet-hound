@@ -379,13 +379,19 @@ func (e *Extractor) ExtractAllUsers(ctx context.Context) ([]map[string]any, erro
 }
 
 // ExtractTeams replaces extract_teams() (main.py _list_teams).
+// Fleet 5 removed GET /teams (410 Gone); GET /fleets answers on Fleet 4.96+
+// and Fleet 5 with the rows under "fleets".
 func (e *Extractor) ExtractTeams(ctx context.Context) ([]map[string]any, error) {
-	teams := e.paginate(ctx, "/api/v1/fleet/teams", "teams", 100, 0)
+	teams := e.paginate(ctx, "/api/v1/fleet/fleets", "fleets", 100, 0)
 	if err := ctx.Err(); err != nil {
 		return teams, fmt.Errorf("extract teams: %w", err)
 	}
 	return teams, nil
 }
+
+// hostPerPage is the page size of one /hosts fetch (populate_software pages
+// are heavy, so Fleet's default 500 stays).
+const hostPerPage = 500
 
 // ExtractHostPages replaces the extract_host_pages generator: yields one page
 // (~500 hosts) at a time. A non-nil error ends the sequence (python raised
@@ -414,10 +420,12 @@ func (e *Extractor) ExtractHostPages(ctx context.Context, teamIDs []int, since s
 				slog.Info("fetching hosts", "team", teamID, "mode", mode)
 			}
 			params := url.Values{
-				"per_page":          {"500"},
+				"per_page":          {strconv.Itoa(hostPerPage)},
 				"populate_users":    {"True"}, // requests encodes python True as "True"
 				"populate_software": {"True"},
-				"team_id":           {strconv.Itoa(teamID)},
+				// Fleet 5 renamed the query parameter team_id → fleet_id;
+				// the old name answers 422. Fleet 4.96+ accepts fleet_id too.
+				"fleet_id": {strconv.Itoa(teamID)},
 			}
 			// Differential fetch: sort by updated_at desc so filterHosts can
 			// stop the pagination walk once it crosses the watermark.
@@ -447,7 +455,8 @@ func (e *Extractor) ExtractHostPages(ctx context.Context, teamIDs []int, since s
 					yield(nil, fmt.Errorf("Fleet /hosts returned invalid JSON team=%d page=%d", teamID, page))
 					return
 				}
-				valid, stop := filterHosts(objects(data["hosts"]), current)
+				raw := objects(data["hosts"])
+				valid, stop := filterHosts(raw, current)
 				if len(valid) > 0 && !yield(valid, nil) {
 					return
 				}
@@ -457,8 +466,14 @@ func (e *Extractor) ExtractHostPages(ctx context.Context, teamIDs []int, since s
 					}
 					break
 				}
-				meta, _ := data["meta"].(map[string]any)
-				if more, _ := meta["has_next_results"].(bool); !more {
+				// Fleet 4 sent meta.pagination.has_next_results; Fleet 5 removed
+				// meta from list replies, so there a short page is the only stop
+				// signal (the same rule paginate() uses for every other list).
+				if meta, ok := data["meta"].(map[string]any); ok {
+					if more, _ := meta["has_next_results"].(bool); !more {
+						break
+					}
+				} else if len(raw) < hostPerPage {
 					break
 				}
 				// Light pacing between pages to avoid hammering Fleet.
