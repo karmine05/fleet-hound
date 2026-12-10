@@ -294,11 +294,12 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 
 	swRecs, err := db.Query(ctx, "MATCH (s:Software)-[:INSTALLED_ON]->(h:Host) "+
 		"WHERE 1=1"+frag+swFrag+
-		" WITH s, COUNT(DISTINCT h) AS host_count "+
+		" OPTIONAL MATCH (s)-[:IN_CATEGORY]->(c:Category) "+
+		" WITH s, c, COUNT(DISTINCT h) AS host_count "+
 		"ORDER BY host_count DESC "+
 		"LIMIT 50 "+
 		"RETURN s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, "+
-		"        s.category AS category, s.kind AS kind, "+
+		"        s.category AS category, s.kind AS kind, c.bucket AS bucket, "+
 		"        s.wikidata_description AS description, "+
 		"        host_count", params)
 	if err != nil {
@@ -321,6 +322,9 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 		}
 		if truthy(rec["kind"]) {
 			n["kind"] = rec["kind"]
+		}
+		if truthy(rec["bucket"]) {
+			n["bucket"] = rec["bucket"]
 		}
 		add(n)
 		softwareNames = append(softwareNames, rec["name"])

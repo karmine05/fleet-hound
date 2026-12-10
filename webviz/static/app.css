@@ -3782,3 +3782,270 @@ html.theme-fade .modal-panel {
         transition: none !important;
     }
 }
+
+/* ========================================
+   SCOPE RAIL CHIPS — label + software taxonomy scope
+   ======================================== */
+.scope-chips {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+}
+.scope-rail-hint {
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+}
+.scope-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px 2px 8px;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    background: var(--accent-muted);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+}
+.scope-chip-kind {
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-size: 9px;
+    font-weight: var(--font-semibold);
+    color: var(--text-tertiary);
+}
+.scope-chip strong {
+    color: var(--accent);
+    font-weight: var(--font-semibold);
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.scope-chip-x {
+    background: none;
+    border: none;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    padding: 0 2px;
+}
+.scope-chip-x:hover { color: var(--text-primary); }
+
+/* ========================================
+   SOFTWARE UNIVERSE — repackaged treemap
+   ======================================== */
+#software-view {
+    padding: var(--space-5);
+    overflow-y: auto;
+}
+.software-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4);
+    flex-wrap: wrap;
+    margin-bottom: var(--space-3);
+}
+.software-head h2 {
+    margin: 0 0 4px;
+    font-size: var(--text-xl);
+}
+.software-sub {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+}
+/* The shared .segmented control is sized for narrow sidebars
+   (padding: 6px 0); the Software head is wide, so give the
+   buttons real horizontal breathing room. */
+.software-seg button {
+    flex: 0 0 auto;
+    padding: 6px 14px;
+}
+.software-crumbs {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+    min-height: 26px;
+}
+.software-crumbs[hidden] { display: none; }
+.software-crumb {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    border-radius: var(--radius-sm);
+    padding: 2px 10px;
+    font-size: var(--text-xs);
+    cursor: pointer;
+    font-family: inherit;
+}
+.software-crumb:hover { color: var(--text-primary); border-color: var(--accent); }
+.software-crumb.current {
+    border-color: var(--accent);
+    color: var(--accent);
+    cursor: default;
+}
+.software-crumb-sep { color: var(--text-tertiary); }
+.software-treemap {
+    position: relative;
+    width: 100%;
+    height: calc(100vh - 330px);
+    min-height: 420px;
+}
+.sw-cell-name {
+    font-size: 11px;
+    font-weight: var(--font-semibold);
+    fill: #ffffff;
+    pointer-events: none;
+    paint-order: stroke;
+    stroke: rgba(0, 0, 0, 0.4);
+    stroke-width: 2px;
+}
+.sw-cell-sub {
+    font-size: 9.5px;
+    fill: rgba(255, 255, 255, 0.88);
+    pointer-events: none;
+    paint-order: stroke;
+    stroke: rgba(0, 0, 0, 0.35);
+    stroke-width: 1.5px;
+}
+.software-empty {
+    color: var(--text-secondary);
+    padding: var(--space-5);
+}
+.software-status {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    margin-top: var(--space-3);
+    min-height: 20px;
+}
+
+/* ========================================
+   GRAPH TRAIL — explore-state breadcrumb
+   ======================================== */
+.graph-trail {
+    position: absolute;
+    top: var(--space-4);
+    left: var(--space-4);
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    max-width: 58%;
+    padding: 6px 10px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+    font-size: var(--text-xs);
+}
+.graph-trail[hidden] { display: none; }
+.graph-trail-crumb {
+    background: none;
+    border: none;
+    color: var(--accent);
+    cursor: pointer;
+    font: inherit;
+    padding: 0;
+}
+.graph-trail-crumb:hover { text-decoration: underline; }
+.graph-trail-sep { color: var(--text-tertiary); }
+.graph-trail-current {
+    color: var(--text-primary);
+    font-weight: var(--font-semibold);
+}
+
+/* ========================================
+   PIN TRAY + PINNED GLYPH
+   ======================================== */
+.graph-pin-tray {
+    position: absolute;
+    bottom: var(--space-4);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    max-width: 46%;
+    padding: 6px 10px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+}
+.graph-pin-tray[hidden] { display: none; }
+.graph-pin-tray-label {
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 9px;
+    color: var(--text-tertiary);
+    font-weight: var(--font-semibold);
+}
+.graph-pin-tray-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.pin-chip {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    overflow: hidden;
+}
+.pin-chip-go {
+    background: none;
+    border: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--text-xs);
+    padding: 2px 4px 2px 10px;
+    cursor: pointer;
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pin-chip-go:hover { color: var(--accent); }
+.pin-chip-x {
+    background: none;
+    border: none;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    font-size: 12px;
+    padding: 2px 8px 2px 2px;
+}
+.pin-chip-x:hover { color: var(--text-primary); }
+.node.pinned circle.node-core {
+    stroke: var(--node-highlight);
+    stroke-width: 2.5px;
+    stroke-dasharray: 3 2;
+}
+
+/* ========================================
+   SELECTION CARD PIVOTS — explore around
+   ======================================== */
+.graph-selection-pivots {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border);
+}
+.graph-selection-pivots[hidden] { display: none; }
+.graph-selection-pivots-label {
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 9px;
+    color: var(--text-tertiary);
+    font-weight: var(--font-semibold);
+    width: 100%;
+}

@@ -73,6 +73,8 @@
                     id="tab-overview" data-view="overview">Overview</button>
             <button class="tab-btn" role="tab" aria-selected="false" aria-controls="graph-view"
                     id="tab-graph" data-view="graph">Graph</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="software-view"
+                    id="tab-software" data-view="software">Software</button>
             <button class="tab-btn" role="tab" aria-selected="false" aria-controls="blast-radius-view"
                     id="tab-blast-radius" data-view="blast-radius">Blast Radius</button>
             <button class="tab-btn" role="tab" aria-selected="false" aria-controls="shadow-it-view"
@@ -111,15 +113,14 @@
         </div>
     </header>
 
-    <!-- Active label scope (TODO-3: cross-view persistence). Always visible
-         so layout doesn't shift when scope is added/removed (which the user
-         was reading as "all filters reset"). Empty state shows muted text;
-         active state highlights labels + mode + Clear button. -->
+    <!-- Active scope chip rail: label scope + software taxonomy scope
+         (category / family / vendor / kinds / source). Always visible so
+         layout doesn't shift when scope changes; chips are removable
+         individually, "Clear scope" resets both scopes at once. -->
     <div id="active-scope-banner" class="active-scope-banner" role="status" aria-live="polite">
         <span class="active-scope-text">
             <span class="active-scope-label-prefix">Active scope:</span>
-            <strong id="active-scope-labels"></strong>
-            <span class="active-scope-mode" id="active-scope-mode"></span>
+            <span id="active-scope-chips" class="scope-chips"></span>
         </span>
         <button type="button" id="active-scope-clear" class="active-scope-clear" hidden>Clear scope</button>
     </div>
@@ -173,6 +174,10 @@
                     data-bind-click="b10" title="Group hosts by team and software by category">
                 Clusters
             </button>
+            <select id="graph-color-mode" title="Color nodes by" aria-label="Color nodes by">
+                <option value="type">Color: type</option>
+                <option value="bucket">Color: category</option>
+            </select>
             <span id="pathfinder-status" class="pathfinder-status" hidden></span>
         </div>
 
@@ -380,9 +385,43 @@
                         data-bind-click="b20">Expand</button>
                 <button type="button" class="btn btn-ghost btn-sm"
                         data-bind-click="b21">Blast radius</button>
+                <button type="button" class="btn btn-ghost btn-sm"
+                        id="graph-selection-pin" title="Pin this node to the pin tray">Pin</button>
                 <button type="button" class="btn btn-ghost btn-sm" id="graph-selection-copy">Copy ID</button>
             </div>
+            <!-- Pivot presets: omnidirectional exploration. Buttons are
+                 rendered per node type by updateGraphSelectionPivots(). -->
+            <div class="graph-selection-pivots" id="graph-selection-pivots" aria-label="Explore around this node"></div>
         </aside>
+        <!-- Graph trail: breadcrumb of explore states (Full graph › …).
+             Rendered by _renderGraphTrail(); hidden at the root state. -->
+        <div class="graph-trail" id="graph-trail" hidden aria-label="Graph exploration trail"></div>
+        <!-- Pin tray: pinned nodes survive reloads (localStorage). Click a
+             chip to select the node when it is in view. -->
+        <div class="graph-pin-tray" id="graph-pin-tray" hidden aria-label="Pinned nodes">
+            <span class="graph-pin-tray-label">Pinned</span>
+            <span class="graph-pin-tray-chips" id="graph-pin-tray-chips"></span>
+        </div>
+    </div>
+
+    <!-- Software Universe View: the fleet's software repackaged into
+         category buckets / product families / vendors, drawn as a
+         drillable treemap. Clicking a tile scopes the Graph view. -->
+    <div id="software-view" class="view-container" role="tabpanel" aria-labelledby="tab-software">
+        <div class="software-head">
+            <div class="software-head-text">
+                <h2>Software Universe</h2>
+                <p class="software-sub">Every package on the fleet, repackaged. Click a tile to scope the Graph to it.</p>
+            </div>
+            <div class="segmented software-seg" role="radiogroup" aria-label="Group software by">
+                <button type="button" role="radio" aria-checked="true" class="active" data-sw-group="bucket">Categories</button>
+                <button type="button" role="radio" aria-checked="false" data-sw-group="family">Families</button>
+                <button type="button" role="radio" aria-checked="false" data-sw-group="vendor">Vendors</button>
+            </div>
+        </div>
+        <div class="software-crumbs" id="software-crumbs" aria-label="Treemap level"></div>
+        <div id="software-treemap" class="software-treemap" aria-label="Software treemap"></div>
+        <div id="software-status" class="software-status" role="status"></div>
     </div>
 
     <!-- Blast Radius View -->

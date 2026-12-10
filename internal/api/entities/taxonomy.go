@@ -42,6 +42,22 @@ func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 			hostBySlug[slug] = intOf(rec["host_count"])
 		}
 	}
+	// Bucket host coverage is distinct hosts across the whole bucket, not
+	// the sum of its categories' counts — the same host carries software in
+	// several categories and the sum used to read as more hosts than the
+	// fleet has.
+	bucketHosts, err := db.Query(ctx,
+		"MATCH (c:Category)<-[:IN_CATEGORY]-(:Software)-[:INSTALLED_ON]->(h:Host) "+
+			"RETURN c.bucket AS bucket, count(DISTINCT h) AS host_count", nil)
+	if err != nil {
+		return err
+	}
+	bucketHostBy := map[string]int64{}
+	for _, rec := range bucketHosts {
+		if b, ok := rec["bucket"].(string); ok {
+			bucketHostBy[b] = intOf(rec["host_count"])
+		}
+	}
 	out := make([]map[string]any, 0, len(cats))
 	for _, rec := range cats {
 		slug, _ := rec["slug"].(string)
@@ -64,8 +80,12 @@ func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 			buckets[bname] = b
 		}
 		b["software_count"] = b["software_count"].(int64) + row["software_count"].(int64)
-		b["host_count"] = b["host_count"].(int64) + row["host_count"].(int64)
 		b["categories"] = append(b["categories"].([]any), row)
+	}
+	for name, b := range buckets {
+		if hc, ok := bucketHostBy[name]; ok {
+			b["host_count"] = hc
+		}
 	}
 	bucketList := make([]map[string]any, 0, len(buckets))
 	for _, b := range buckets {

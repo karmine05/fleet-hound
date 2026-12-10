@@ -588,6 +588,10 @@ function _buildGraphScopeParams() {
         params.set('labels', scope.labels.join(','));
         params.set('label_op', scope.label_op || 'AND');
     }
+    const swScope = SoftwareScope.get();
+    SoftwareScope.fields.forEach((f) => {
+        if (swScope[f]) params.set(f, swScope[f]);
+    });
     return params;
 }
 
@@ -612,6 +616,7 @@ function loadGraph() {
         .then(data => {
             if (data.error) throw new Error(data.message || data.error);
             allGraphData = data;
+            _resetGraphTrail();
             // Performance guardrail: SVG-based force layouts melt at ~800
             // nodes. Beyond that we render the most-connected slice and
             // surface a clear status so the user knows it's a partial view.
@@ -792,6 +797,14 @@ function renderGraph(data, filterDisconnected = true) {
     const textTertiary = cssVar('--text-tertiary');
     const bgPrimary = cssVar('--bg-primary');
 
+    // Category color mode: software nodes take the color of their derived
+    // category bucket; hosts and identities keep their type colors. The
+    // scale is rebuilt per render so the palette covers exactly the
+    // buckets present in this payload.
+    const bucketColor = d3.scaleOrdinal()
+        .domain([...new Set(nodesToRender.filter((n) => n.bucket).map((n) => n.bucket))].sort())
+        .range(d3.schemeTableau10.concat(d3.schemeSet3));
+
     const link = root.append("g")
         .attr("class", "links")
         .selectAll("line")
@@ -834,6 +847,9 @@ function renderGraph(data, filterDisconnected = true) {
         .attr("class", "node-core")
         .attr("r", nodeRadius)
         .attr("fill", d => {
+            if (_graphColorMode === 'bucket' && d.type === 'software' && d.bucket) {
+                return bucketColor(d.bucket);
+            }
             if (d.type === 'host') return typeHost;
             if (d.type === 'user') return typeUser;
             return typeSoftware;
@@ -1021,6 +1037,7 @@ function renderGraph(data, filterDisconnected = true) {
         if (still) selectGraphNode(still);
         else clearGraphSelection();
     }
+    _applyPinGlyphs();
 }
 
 // ---- graph selection / focus ----
@@ -1048,6 +1065,8 @@ function showGraphSelection(d) {
     card.dataset.nodeId = d.id;
     card.dataset.nodeName = name;
     card.dataset.nodeType = d.type;
+    updateGraphSelectionPivots(d);
+    _syncPinButton();
 }
 
 function clearGraphSelection() {
@@ -1136,6 +1155,7 @@ function expandNodeConnections(clickedNode) {
             .then(hostData => {
                 if (!isLatestExpand()) return;
                 hostData = hostData.nodes.length > GRAPH_RENDER_BUDGET ? capGraphForRender(hostData, GRAPH_RENDER_BUDGET) : hostData;
+                _pushGraphTrail(clickedNode.display_name || clickedNode.name || 'host');
                 currentData = hostData;
                 renderGraph(hostData);
                 setTimeout(() => {
@@ -1157,6 +1177,7 @@ function expandNodeConnections(clickedNode) {
             .then(softwareData => {
                 if (!isLatestExpand()) return;
                 softwareData = softwareData.nodes.length > GRAPH_RENDER_BUDGET ? capGraphForRender(softwareData, GRAPH_RENDER_BUDGET) : softwareData;
+                _pushGraphTrail(softwareLabel + ' hosts');
                 currentData = softwareData;
                 renderGraph(softwareData);
                 setTimeout(() => {
@@ -1531,6 +1552,14 @@ const VIEWS = {
             }
             const list = document.getElementById('blast-entity-list');
             if (list && list.children.length <= 1) loadBlastEntities();
+        },
+    },
+    software: {
+        onEnter() {
+            // The treemap measures its container; a first render while the
+            // view was hidden measures 0×0, so re-render on every enter.
+            if (!_swData) loadSoftwareUniverse();
+            else renderSoftwareTreemap();
         },
     },
     'shadow-it': {
@@ -1928,59 +1957,185 @@ const SessionLabelScope = (function () {
 })();
 
 // ========================================
-// ActiveScopeBanner (TODO-3) — visible cross-view scope indicator
+// SoftwareScope — cross-view software taxonomy scope
 // ========================================
-function _initActiveScopeBanner() {
-    const banner = document.getElementById('active-scope-banner');
-    const labelsEl = document.getElementById('active-scope-labels');
-    const modeEl = document.getElementById('active-scope-mode');
-    const clearBtn = document.getElementById('active-scope-clear');
-    if (!banner || !labelsEl || !modeEl || !clearBtn) return;
+// The software-side half of the shared scope: category / family / vendor /
+// kinds / source, the params /api/graph/full understands. Same
+// sessionStorage pattern as SessionLabelScope: views read it when building
+// query params, the chip rail renders it, the graph reloads on change.
+const SoftwareScope = (function () {
+    const KEY = 'fleethound.softwareScope';
+    const FIELDS = ['category', 'family', 'vendor', 'kinds', 'source'];
+    let listeners = [];
+    function read() {
+        const out = { category: '', family: '', vendor: '', kinds: '', source: '' };
+        try {
+            const raw = sessionStorage.getItem(KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw) || {};
+                FIELDS.forEach((f) => {
+                    if (typeof parsed[f] === 'string') out[f] = parsed[f];
+                });
+            }
+        } catch (e) { /* ignore — fall through to default */ }
+        return out;
+    }
+    function write(scope) {
+        const empty = FIELDS.every((f) => !scope[f]);
+        try {
+            if (empty) sessionStorage.removeItem(KEY);
+            else sessionStorage.setItem(KEY, JSON.stringify(scope));
+        } catch (e) { /* sessionStorage may be disabled — degrade gracefully */ }
+        const snapshot = read();
+        listeners.forEach((fn) => {
+            try { fn(snapshot); } catch (e) { console.warn('SoftwareScope listener:', e); }
+        });
+    }
+    return {
+        fields: FIELDS,
+        get() { return read(); },
+        set(patch) { write(Object.assign(read(), patch)); },
+        clearField(field) { const s = read(); s[field] = ''; write(s); },
+        clear() { write({ category: '', family: '', vendor: '', kinds: '', source: '' }); },
+        isActive() { return FIELDS.some((f) => read()[f]); },
+        subscribe(fn) {
+            listeners.push(fn);
+            return () => { listeners = listeners.filter((l) => l !== fn); };
+        },
+    };
+})();
 
-    function render(scope) {
-        const hasScope = scope && scope.labels && scope.labels.length > 0;
-        if (!hasScope) {
-            // Empty state — banner stays in DOM with muted styling
-            // so toolbar position stays stable (no layout shift on
-            // clear, which was reading as "everything reset").
+// ========================================
+// Scope rail — visible cross-view scope indicator (labels + software)
+// ========================================
+const _SCOPE_FIELD_LABELS = {
+    label: 'label', category: 'category', family: 'family',
+    vendor: 'vendor', kinds: 'kinds', source: 'source',
+};
+
+function _initScopeRail() {
+    const banner = document.getElementById('active-scope-banner');
+    const chipsEl = document.getElementById('active-scope-chips');
+    const clearBtn = document.getElementById('active-scope-clear');
+    if (!banner || !chipsEl || !clearBtn) return;
+
+    function chipEl(kind, text, onRemove) {
+        const el = document.createElement('span');
+        el.className = 'scope-chip scope-chip-' + kind;
+        const tag = document.createElement('span');
+        tag.className = 'scope-chip-kind';
+        tag.textContent = _SCOPE_FIELD_LABELS[kind] || kind;
+        const val = document.createElement('strong');
+        val.textContent = text;
+        const x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'scope-chip-x';
+        x.setAttribute('aria-label', 'Remove ' + kind + ' scope: ' + text);
+        x.textContent = '×';
+        x.addEventListener('click', onRemove);
+        el.append(tag, val, x);
+        return el;
+    }
+
+    function render() {
+        chipsEl.textContent = '';
+        const labelScope = SessionLabelScope.get();
+        const sw = SoftwareScope.get();
+        let count = 0;
+        (labelScope.labels || []).forEach((label) => {
+            count += 1;
+            chipsEl.appendChild(chipEl('label', label, () => {
+                const s = SessionLabelScope.get();
+                s.labels = (s.labels || []).filter((l) => l !== label);
+                SessionLabelScope.set(s);
+            }));
+        });
+        SoftwareScope.fields.forEach((field) => {
+            if (!sw[field]) return;
+            count += 1;
+            chipsEl.appendChild(chipEl(field, sw[field], () => SoftwareScope.clearField(field)));
+        });
+        if (count === 0) {
+            // Empty state — the rail stays in the DOM with muted styling
+            // so toolbar position stays stable (no layout shift on clear,
+            // which used to read as "everything reset").
             banner.classList.add('empty');
-            labelsEl.textContent = 'none';
-            modeEl.textContent = 'pick labels on Graph / Blast Radius / Shadow IT to scope this view';
             clearBtn.hidden = true;
+            const hint = document.createElement('span');
+            hint.className = 'scope-rail-hint';
+            hint.textContent = 'none — pick labels on Graph / Blast Radius / Shadow IT, or click a tile on the Software tab';
+            chipsEl.appendChild(hint);
             return;
         }
         banner.classList.remove('empty');
         clearBtn.hidden = false;
-        const previewMax = 3;
-        const display = scope.labels.length <= previewMax
-            ? scope.labels.join(', ')
-            : `${scope.labels.slice(0, previewMax).join(', ')} +${scope.labels.length - previewMax} more`;
-        labelsEl.textContent = display;
-        const modeText = scope.label_op === 'OR' ? 'Match any' : 'Match all';
-        modeEl.textContent = `(${modeText} · ${scope.labels.length} label${scope.labels.length === 1 ? '' : 's'})`;
     }
+
     clearBtn.addEventListener('click', () => {
-        // CONTRACT: Clear scope removes LABEL scope only.
-        // Team / platform / type / search filters in the toolbar
-        // are independent and stay exactly as the user set them.
-        // The cascade fetches (loadGraph, loadBlastEntities,
-        // calculateBlastRadius, loadShadowITDetections) all read
-        // the toolbar values fresh on each call.
+        // CONTRACT: Clear scope removes the LABEL scope and the software
+        // taxonomy scope. Team / platform / type / search filters in the
+        // toolbar are independent and stay exactly as the user set them.
         SessionLabelScope.clear();
+        SoftwareScope.clear();
         if (typeof showStatus === 'function') {
-            showStatus('Label scope cleared. Team / platform / type filters preserved.');
+            showStatus('Scope cleared. Team / platform / type filters preserved.');
         }
     });
     SessionLabelScope.subscribe(render);
-    render(SessionLabelScope.get());
+    SoftwareScope.subscribe(render);
+    render();
 }
-// Wire the banner once at module-load time. Safe to call multiple times
+// Wire the rail once at module-load time. Safe to call multiple times
 // — early-returns when DOM is not yet present.
 if (document.readyState !== 'loading') {
-    _initActiveScopeBanner();
+    _initScopeRail();
 } else {
-    document.addEventListener('DOMContentLoaded', _initActiveScopeBanner);
+    document.addEventListener('DOMContentLoaded', _initScopeRail);
 }
+
+// ========================================
+// Scope hash deep links — #scope=labels:a,b&category=x&family=y
+// ========================================
+// Shareable state: the active scope serialises into location.hash so a
+// link reproduces the exact filtered view. replaceState keeps filter
+// fiddling out of the browser history.
+let _scopeHashPaused = false;
+function _writeScopeHash() {
+    if (_scopeHashPaused) return;
+    const params = new URLSearchParams();
+    const labelScope = SessionLabelScope.get();
+    if (labelScope.labels && labelScope.labels.length) {
+        params.set('labels', labelScope.labels.join(','));
+        if (labelScope.label_op === 'OR') params.set('label_op', 'OR');
+    }
+    const sw = SoftwareScope.get();
+    SoftwareScope.fields.forEach((f) => { if (sw[f]) params.set(f, sw[f]); });
+    const qs = params.toString();
+    const hash = qs ? '#scope=' + encodeURIComponent(qs) : '';
+    try {
+        history.replaceState(null, '', hash || location.pathname + location.search);
+    } catch (e) { /* ignore */ }
+}
+function _readScopeHash() {
+    if (!location.hash.startsWith('#scope=')) return;
+    let qs;
+    try { qs = decodeURIComponent(location.hash.slice('#scope='.length)); } catch (e) { return; }
+    const params = new URLSearchParams(qs);
+    _scopeHashPaused = true;
+    try {
+        const labels = (params.get('labels') || '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (labels.length) {
+            SessionLabelScope.set({ labels, label_op: params.get('label_op') === 'OR' ? 'OR' : 'AND' });
+        }
+        const patch = {};
+        SoftwareScope.fields.forEach((f) => { const v = params.get(f); if (v) patch[f] = v; });
+        if (Object.keys(patch).length) SoftwareScope.set(patch);
+    } finally {
+        _scopeHashPaused = false;
+    }
+}
+SessionLabelScope.subscribe(() => _writeScopeHash());
+SoftwareScope.subscribe(() => _writeScopeHash());
 
 // Graph view auto-refresh: when the cross-view label scope changes
 // (e.g., user picks labels on Shadow IT, switches to Graph), re-fetch
@@ -2022,7 +2177,9 @@ function _scheduleGraphRefresh(reason) {
 // Subscribe Graph-view refresh to SessionLabelScope changes.
 // SessionLabelScope is defined earlier in this module; safe to call
 // at module load time.
-SessionLabelScope.subscribe(() => _scheduleGraphRefresh('label-scope-change'));
+SessionLabelScope.subscribe(() => { if (!_scopeHashPaused) _scheduleGraphRefresh('label-scope-change'); });
+// Same for the software taxonomy scope (category/family/vendor/...).
+SoftwareScope.subscribe(() => { if (!_scopeHashPaused) _scheduleGraphRefresh('software-scope-change'); });
 
 // Graph view label picker — popover toggled from the toolbar
 // "Labels" button. Closes on outside click and Escape.
@@ -6002,6 +6159,10 @@ document.addEventListener('DOMContentLoaded', function () {
     loadTeams();
     loadPlatforms();
     loadLabels();
+    // Deep links: a #scope=… hash reproduces the exact filtered view.
+    // Applied before the first loadGraph so the initial fetch is scoped
+    // and no duplicate reload fires when the Graph tab is entered.
+    _readScopeHash();
     loadGraph();
     refreshTopbarMeta();
 
@@ -6010,6 +6171,12 @@ document.addEventListener('DOMContentLoaded', function () {
     _enricherTimer = setInterval(refreshEnricherStatus, 30000);
 
     _wireExtensionsUI();
+    _wireSoftwareUniverseUI();
+    _initGraphColorMode();
+    renderPinTray();
+    _renderGraphTrail();
+    const pinBtn = document.getElementById('graph-selection-pin');
+    if (pinBtn) pinBtn.addEventListener('click', () => togglePin(_graphSelected));
 
     // First visit lands on the Command Deck; returning operators get
     // the tab they left. `hound.lastView` is written by switchView().
@@ -6017,6 +6184,465 @@ document.addEventListener('DOMContentLoaded', function () {
     const initial = saved && document.getElementById(saved + '-view') ? saved : 'overview';
     switchView(initial);
 });
+
+// ========================================
+// SOFTWARE UNIVERSE — repackaged software treemap
+// ========================================
+// Three ways to slice the fleet's software: category buckets (drillable
+// into categories), product families and vendors. Tiles are sized by host
+// coverage; clicking one scopes the Graph view through SoftwareScope and
+// jumps there, so the taxonomy and the graph are one continuous motion.
+let _swData = null;        // {categories, families, vendors}
+let _swGroup = 'bucket';   // bucket | family | vendor
+let _swDrill = null;       // bucket name when drilled into categories
+
+function _fetchJSONOrThrow(url) {
+    return fetch(url).then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+        return response.json();
+    });
+}
+
+function loadSoftwareUniverse() {
+    const statusEl = document.getElementById('software-status');
+    if (statusEl) statusEl.textContent = 'Loading software universe…';
+    Promise.all([
+        _fetchJSONOrThrow('/api/categories'),
+        _fetchJSONOrThrow('/api/families'),
+        _fetchJSONOrThrow('/api/vendors'),
+    ]).then(([cats, fams, vends]) => {
+        _swData = {
+            categories: (cats && cats.buckets) || [],
+            families: (fams && fams.families) || [],
+            vendors: (vends && vends.vendors) || [],
+        };
+        renderSoftwareTreemap();
+        if (statusEl) statusEl.textContent = '';
+    }).catch((err) => {
+        console.error('software universe load failed:', err);
+        if (statusEl) statusEl.textContent = 'Could not load the software universe: ' + err.message;
+    });
+}
+
+function _swTiles() {
+    if (!_swData) return [];
+    if (_swGroup === 'family') {
+        return _swData.families
+            .filter((f) => (f.host_count || f.software_count || 0) > 0)
+            .slice(0, 250)
+            .map((f) => ({
+                key: 'family:' + f.slug,
+                name: f.name || f.slug,
+                value: f.host_count || f.software_count,
+                sub: f.software_count + ' packages · grouped by ' + (f.confidence || 'stem'),
+                scope: { family: f.slug },
+            }));
+    }
+    if (_swGroup === 'vendor') {
+        return _swData.vendors
+            .filter((v) => v.slug && v.slug !== 'unknown' && (v.host_count || v.software_count || 0) > 0)
+            .slice(0, 250)
+            .map((v) => ({
+                key: 'vendor:' + v.slug,
+                name: v.slug,
+                value: v.host_count || v.software_count,
+                sub: v.software_count + ' packages',
+                scope: { vendor: v.slug },
+            }));
+    }
+    if (_swDrill) {
+        const bucket = _swData.categories.find((b) => b.name === _swDrill);
+        return ((bucket && bucket.categories) || [])
+            .filter((c) => (c.software_count || 0) > 0)
+            .map((c) => ({
+                key: 'category:' + c.slug,
+                name: c.name,
+                value: c.software_count,
+                sub: c.software_count + ' packages · ' + c.host_count + ' hosts',
+                scope: { category: c.slug },
+            }));
+    }
+    return _swData.categories
+        .filter((b) => (b.software_count || 0) > 0)
+        .map((b) => ({
+            key: 'bucket:' + b.name,
+            name: b.name,
+            value: b.software_count,
+            sub: b.software_count + ' packages · ' + b.host_count + ' hosts',
+            drill: b.name,
+        }));
+}
+
+function _swTruncate(text, max) {
+    if (!text) return '';
+    const m = Math.max(4, Math.floor(max));
+    return text.length > m ? text.slice(0, m - 1) + '…' : text;
+}
+
+function renderSoftwareTreemap() {
+    const hostEl = document.getElementById('software-treemap');
+    if (!hostEl) return;
+    const host = d3.select(hostEl);
+    host.selectAll('*').remove();
+    _renderSoftwareCrumbs();
+    if (!_swData) return;
+    const width = hostEl.clientWidth;
+    const height = hostEl.clientHeight;
+    if (!width || !height) return; // view hidden; VIEWS.software re-renders on enter
+
+    const tiles = _swTiles().sort((a, b) => b.value - a.value);
+    if (!tiles.length) {
+        host.append('div').attr('class', 'software-empty')
+            .text('No software data in this grouping yet — run an ETL cycle first.');
+        return;
+    }
+
+    const color = d3.scaleOrdinal()
+        .domain(tiles.map((t) => t.name))
+        .range(d3.schemeTableau10.concat(d3.schemeSet3));
+
+    const root = d3.hierarchy({ children: tiles }).sum((d) => d.value || 0);
+    d3.treemap()
+        .size([width, height])
+        .paddingOuter(2)
+        .paddingInner(2)
+        .paddingTop(2)
+        .round(true)(root);
+
+    const svg = host.append('svg')
+        .attr('width', width)
+        .attr('height', height)
+        .attr('role', 'img')
+        .attr('aria-label', 'Software category treemap');
+
+    const active = SoftwareScope.get();
+    const cell = svg.selectAll('g.sw-cell')
+        .data(root.leaves())
+        .enter().append('g')
+        .attr('class', 'sw-cell')
+        .attr('transform', (d) => `translate(${d.x0},${d.y0})`)
+        .style('cursor', 'pointer')
+        .on('click', (event, d) => _swTileClick(d.data));
+
+    cell.append('rect')
+        .attr('width', (d) => Math.max(0, d.x1 - d.x0))
+        .attr('height', (d) => Math.max(0, d.y1 - d.y0))
+        .attr('rx', 3)
+        .attr('fill', (d) => color(d.data.name))
+        .attr('fill-opacity', 0.82)
+        .attr('stroke', (d) => {
+            if (!d.data.scope) return 'none';
+            const keys = Object.keys(d.data.scope);
+            return keys.every((k) => active[k] === d.data.scope[k]) ? 'var(--accent)' : 'none';
+        })
+        .attr('stroke-width', 2);
+
+    // Name + counts only when the tile has room for them.
+    cell.each(function (d) {
+        const w = d.x1 - d.x0;
+        const h = d.y1 - d.y0;
+        if (w < 46 || h < 24) return;
+        const g = d3.select(this);
+        g.append('text')
+            .attr('class', 'sw-cell-name')
+            .attr('x', 6).attr('y', 15)
+            .text(_swTruncate(d.data.name, w / 7));
+        if (h >= 44 && w >= 90) {
+            g.append('text')
+                .attr('class', 'sw-cell-sub')
+                .attr('x', 6).attr('y', 31)
+                .text(_swTruncate(d.data.sub || '', w / 6.4));
+        }
+    });
+}
+
+function _swTileClick(tile) {
+    if (tile.drill) {
+        _swDrill = tile.drill;
+        renderSoftwareTreemap();
+        return;
+    }
+    if (!tile.scope) return;
+    SoftwareScope.set(tile.scope);
+    const label = Object.entries(tile.scope).map(([k, v]) => `${k}=${v}`).join(', ');
+    HOUND.toast('Scoped the Graph to ' + label, { type: 'success', duration: 2200 });
+    switchView('graph');
+}
+
+function _renderSoftwareCrumbs() {
+    const el = document.getElementById('software-crumbs');
+    if (!el) return;
+    el.textContent = '';
+    if (_swGroup !== 'bucket') { el.hidden = true; return; }
+    el.hidden = false;
+    const mk = (text, onClick, current) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'software-crumb' + (current ? ' current' : '');
+        b.textContent = text;
+        if (onClick && !current) b.addEventListener('click', onClick);
+        return b;
+    };
+    el.appendChild(mk('All buckets', () => { _swDrill = null; renderSoftwareTreemap(); }, !_swDrill));
+    if (_swDrill) {
+        const sep = document.createElement('span');
+        sep.className = 'software-crumb-sep';
+        sep.textContent = '›';
+        el.appendChild(sep);
+        el.appendChild(mk(_swDrill, null, true));
+    }
+}
+
+function _wireSoftwareUniverseUI() {
+    document.querySelectorAll('[data-sw-group]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            _swGroup = btn.dataset.swGroup;
+            _swDrill = null;
+            document.querySelectorAll('[data-sw-group]').forEach((b) => {
+                const active = b === btn;
+                b.classList.toggle('active', active);
+                b.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+            renderSoftwareTreemap();
+        });
+    });
+    // The treemap measures its container; a resize while the view is open
+    // has to re-run the layout or the tiles keep the old dimensions.
+    window.addEventListener('resize', () => {
+        if (activeView === 'software' && _swData) renderSoftwareTreemap();
+    });
+}
+
+// ========================================
+// PINNED NODES — localStorage-backed pin tray
+// ========================================
+const _PIN_STORE_KEY = 'hound.pinnedNodes';
+const _PIN_LIMIT = 24;
+
+function _getPins() {
+    try {
+        const arr = JSON.parse(HOUND.store.get(_PIN_STORE_KEY, '[]'));
+        return Array.isArray(arr) ? arr.filter((p) => p && p.id) : [];
+    } catch (e) { return []; }
+}
+
+function _setPins(pins) {
+    HOUND.store.set(_PIN_STORE_KEY, JSON.stringify(pins.slice(0, _PIN_LIMIT)));
+    renderPinTray();
+    _applyPinGlyphs();
+    _syncPinButton();
+}
+
+function togglePin(node) {
+    if (!node || !node.id) return;
+    const pins = _getPins();
+    const idx = pins.findIndex((p) => p.id === node.id);
+    const name = node.display_name || node.name || node.id;
+    if (idx >= 0) {
+        pins.splice(idx, 1);
+        HOUND.toast('Unpinned ' + name, { duration: 1800 });
+    } else {
+        pins.unshift({ id: node.id, name, type: node.type || '' });
+        HOUND.toast('Pinned ' + name, { type: 'success', duration: 1800 });
+    }
+    _setPins(pins);
+}
+
+function renderPinTray() {
+    const tray = document.getElementById('graph-pin-tray');
+    const chipsEl = document.getElementById('graph-pin-tray-chips');
+    if (!tray || !chipsEl) return;
+    const pins = _getPins();
+    tray.hidden = pins.length === 0;
+    chipsEl.textContent = '';
+    pins.forEach((pin) => {
+        const chip = document.createElement('span');
+        chip.className = 'pin-chip pin-chip-' + (pin.type || 'node');
+        const go = document.createElement('button');
+        go.type = 'button';
+        go.className = 'pin-chip-go';
+        go.textContent = pin.name;
+        go.title = 'Select ' + pin.name;
+        go.addEventListener('click', () => focusPinnedNode(pin));
+        const x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'pin-chip-x';
+        x.setAttribute('aria-label', 'Unpin ' + pin.name);
+        x.textContent = '×';
+        x.addEventListener('click', () => togglePin(pin));
+        chip.append(go, x);
+        chipsEl.appendChild(chip);
+    });
+}
+
+function focusPinnedNode(pin) {
+    if (activeView !== 'graph') switchView('graph');
+    const nodes = (currentData && currentData.nodes) || [];
+    const found = nodes.find((n) => n.id === pin.id);
+    if (found) {
+        selectGraphNode(found);
+        applyGraphFocus(pin.id);
+    } else {
+        HOUND.toast(pin.name + ' is not in the current graph view', { duration: 2400 });
+    }
+}
+
+function _applyPinGlyphs() {
+    const ids = new Set(_getPins().map((p) => p.id));
+    d3.selectAll('#graph .node').classed('pinned', (n) => ids.has(n.id));
+}
+
+function _syncPinButton() {
+    const btn = document.getElementById('graph-selection-pin');
+    if (!btn || !_graphSelected) return;
+    const pinned = _getPins().some((p) => p.id === _graphSelected.id);
+    btn.textContent = pinned ? 'Unpin' : 'Pin';
+}
+
+// ========================================
+// GRAPH TRAIL — breadcrumb of explore states
+// ========================================
+// Expanding a node or pivoting to its neighbours pushes the state being
+// left onto a trail; the breadcrumb bar walks back through it. A fresh
+// full-graph load (scope change, Refresh) resets the trail.
+let _graphTrail = [];        // [{label, data}] states we can return to
+let _graphTrailLabel = '';   // label of the state on screen ('' = full graph)
+
+function _pushGraphTrail(nextLabel) {
+    if (!currentData || !currentData.nodes) return;
+    _graphTrail.push({ label: _graphTrailLabel || 'Full graph', data: currentData });
+    if (_graphTrail.length > 25) _graphTrail.shift();
+    _graphTrailLabel = nextLabel;
+    _renderGraphTrail();
+}
+
+function _resetGraphTrail() {
+    _graphTrail = [];
+    _graphTrailLabel = '';
+    _renderGraphTrail();
+}
+
+function _renderGraphTrail() {
+    const bar = document.getElementById('graph-trail');
+    if (!bar) return;
+    bar.textContent = '';
+    if (!_graphTrail.length) { bar.hidden = true; return; }
+    bar.hidden = false;
+    _graphTrail.forEach((state, i) => {
+        if (i > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'graph-trail-sep';
+            sep.textContent = '›';
+            bar.appendChild(sep);
+        }
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'graph-trail-crumb';
+        b.textContent = state.label;
+        b.title = 'Return to ' + state.label;
+        b.addEventListener('click', () => _restoreGraphTrail(i));
+        bar.appendChild(b);
+    });
+    if (_graphTrailLabel) {
+        const sep = document.createElement('span');
+        sep.className = 'graph-trail-sep';
+        sep.textContent = '›';
+        bar.appendChild(sep);
+        const cur = document.createElement('span');
+        cur.className = 'graph-trail-current';
+        cur.textContent = _graphTrailLabel;
+        bar.appendChild(cur);
+    }
+}
+
+function _restoreGraphTrail(index) {
+    const state = _graphTrail[index];
+    if (!state) return;
+    _graphTrail = _graphTrail.slice(0, index);
+    _graphTrailLabel = state.label === 'Full graph' ? '' : state.label;
+    currentData = state.data;
+    renderGraph(currentData);
+    _renderGraphTrail();
+    showStatus('Returned to ' + (state.label || 'full graph'));
+}
+
+// ========================================
+// PIVOT PRESETS — omnidirectional exploration
+// ========================================
+// "Explore around" buttons on the selection card. Each preset fetches
+// /api/correlate for the selected node narrowed to the pivot's node
+// types (the ?types= filter) and renders the ego network in the graph.
+const _PIVOT_PRESETS = {
+    host: [
+        { label: 'Its users', types: 'user' },
+        { label: 'Its software', types: 'software' },
+    ],
+    user: [
+        { label: 'Their hosts', types: 'host' },
+    ],
+    software: [
+        { label: 'Hosts with it', types: 'host' },
+        { label: 'Co-installed software', types: 'software' },
+    ],
+};
+
+function updateGraphSelectionPivots(d) {
+    const wrap = document.getElementById('graph-selection-pivots');
+    if (!wrap) return;
+    wrap.textContent = '';
+    const presets = _PIVOT_PRESETS[d.type] || [];
+    if (!presets.length) { wrap.hidden = true; return; }
+    wrap.hidden = false;
+    const label = document.createElement('span');
+    label.className = 'graph-selection-pivots-label';
+    label.textContent = 'Explore around';
+    wrap.appendChild(label);
+    presets.forEach((preset) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-ghost btn-sm';
+        btn.textContent = preset.label;
+        btn.addEventListener('click', () => pivotGraph(d, preset));
+        wrap.appendChild(btn);
+    });
+}
+
+function pivotGraph(node, preset) {
+    const name = node.display_name || node.name || node.id;
+    showStatus(`Exploring ${preset.label.toLowerCase()} of ${name}...`);
+    const url = `/api/correlate?id=${encodeURIComponent(node.id)}&depth=2&types=${encodeURIComponent(preset.types)}`;
+    _fetchJSONOrThrow(url).then((data) => {
+        if (data.error) throw new Error(data.message || data.error);
+        const nodes = data.nodes || [];
+        if (!nodes.length) {
+            showStatus(`No ${preset.types} found around ${name}`, true);
+            return;
+        }
+        _pushGraphTrail(preset.label);
+        currentData = data;
+        renderGraph(data);
+        showStatus(`${nodes.length} nodes around ${name} — ${preset.label}`);
+    }).catch((error) => {
+        console.error('pivot failed:', error);
+        showStatus('Error exploring around node: ' + error.message, true);
+    });
+}
+
+// ========================================
+// GRAPH COLOR MODE — type or software category
+// ========================================
+let _graphColorMode = HOUND.store.get('hound.graphColorMode', 'type') === 'bucket' ? 'bucket' : 'type';
+
+function _initGraphColorMode() {
+    const sel = document.getElementById('graph-color-mode');
+    if (!sel) return;
+    sel.value = _graphColorMode;
+    sel.addEventListener('change', () => {
+        _graphColorMode = sel.value === 'bucket' ? 'bucket' : 'type';
+        HOUND.store.set('hound.graphColorMode', _graphColorMode);
+        if (currentData && currentData.nodes) renderGraph(currentData);
+    });
+}
 
 // ========================================
 // EVENT BINDINGS (were inline on* attributes; CSP forbids inline script)
