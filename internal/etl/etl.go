@@ -399,7 +399,7 @@ func runLocked(ctx context.Context, cfg Config, token string, db *graphdb.DB, re
 	extractor := fleet.NewExtractor(cfg.FleetURL, token, !cfg.Insecure, cfg.Debug)
 	slog.Info("etl: extracting hosts", "full_scan", cfg.FullScan, "since", globalSince, "teams", cfg.TeamIDs)
 
-	users, err := extractor.ExtractAllUsers(ctx)
+	users, err := extractor.ExtractAllUsers(ctx, cfg.TeamIDs)
 	if err != nil {
 		return err
 	}

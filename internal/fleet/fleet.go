@@ -367,14 +367,48 @@ func statusOf(r *response) string {
 }
 
 // ExtractAllUsers replaces extract_all_users(): every /api/v1/fleet/users row.
-func (e *Extractor) ExtractAllUsers(ctx context.Context) ([]map[string]any, error) {
+//
+// Fleet authorizes the global user list for holders of a global role; a
+// fleet-scoped API-only token is refused with 403. When the global list comes
+// back empty or refused, fall back to the per-fleet user lists
+// (GET /fleets/:id/users — the fleets this token serves), deduplicated by
+// user id, so user email/fullname enrichment still flows. A total failure is
+// a warning, never an ETL error: hosts are the payload, users are enrichment.
+func (e *Extractor) ExtractAllUsers(ctx context.Context, teamIDs []int) ([]map[string]any, error) {
 	users := e.paginate(ctx, "/api/v1/fleet/users", "users", 500, 500*time.Millisecond)
 	if err := ctx.Err(); err != nil {
 		return users, fmt.Errorf("extract users: %w", err)
 	}
-	if e.Debug {
-		slog.Info("extracted users", "count", len(users))
+	if len(users) > 0 {
+		if e.Debug {
+			slog.Info("extracted users", "count", len(users))
+		}
+		return users, nil
 	}
+	if len(teamIDs) > 0 {
+		seen := map[int64]bool{}
+		var merged []map[string]any
+		for _, tid := range teamIDs {
+			for _, u := range e.paginate(ctx, fmt.Sprintf("/api/v1/fleet/fleets/%d/users", tid), "users", 100, 0) {
+				if id, ok := graphdb.AsInt64(u["id"]); ok {
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+				}
+				merged = append(merged, u)
+			}
+		}
+		if len(merged) > 0 {
+			slog.Info("GET /users refused or empty; using per-fleet user lists",
+				"count", len(merged), "fleets", teamIDs)
+			return merged, nil
+		}
+	}
+	slog.Warn("no Fleet users extracted: GET /users requires a global role and the " +
+		"per-fleet user lists returned nothing either; user email/fullname " +
+		"enrichment is off. Grant the API-only user a global role in Fleet under " +
+		"Settings > Users to enable it.")
 	return users, nil
 }
 
