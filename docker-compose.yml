@@ -65,13 +65,13 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: fleet-webviz
-    # Bind the dashboard to the loopback interface by default so a fresh install
-    # is not LAN-reachable. For non-loopback access, put a TLS-terminating
-    # reverse proxy (nginx / traefik) that sets HSTS in front, and keep
-    # WEBVIZ_API_TOKEN set. Do not publish 8080 directly: the bearer token
-    # would travel in cleartext.
+    # Published on all interfaces (LAN-reachable) at the operator's request —
+    # trusted-LAN deployment. WEBVIZ_REQUIRE_AUTH stays true, so /api/* needs
+    # the bearer token, but note the token still travels in cleartext over
+    # http:// on the LAN. If you later expose this beyond a trusted network,
+    # move to a TLS-terminating reverse proxy (nginx / traefik) with HSTS.
     ports:
-      - "127.0.0.1:8080:8080"
+      - "0.0.0.0:8080:8080"
     # Container hardening — non-root user (Dockerfile), cap drops, read-only
     # rootfs with explicit tmpfs for /tmp.
     read_only: true
