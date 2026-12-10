@@ -33,14 +33,14 @@ var extensionKinds = map[string]bool{
 
 // familyAliases merges known product-name variants onto one family key.
 var familyAliases = map[string]string{
-	"google-chrome":         "chrome",
-	"google-chrome-canary":  "chrome",
-	"google-chrome-dev":     "chrome",
-	"google-chrome-beta":    "chrome",
-	"chromium":              "chrome",
-	"edgemac":               "edge",
-	"microsoft-edge":        "edge",
-	"firefox-esr":           "firefox",
+	"google-chrome":          "chrome",
+	"google-chrome-canary":   "chrome",
+	"google-chrome-dev":      "chrome",
+	"google-chrome-beta":     "chrome",
+	"chromium":               "chrome",
+	"edgemac":                "edge",
+	"microsoft-edge":         "edge",
+	"firefox-esr":            "firefox",
 	"google-backup-and-sync": "google-drive",
 }
 

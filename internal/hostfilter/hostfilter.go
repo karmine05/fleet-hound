@@ -123,7 +123,6 @@ func ApplyLabelFilter(args url.Values, hostVar string) (string, map[string]any, 
 	return ApplyHostFilters(args, hostVar, true)
 }
 
-
 // Composite scoping: a JSON boolean expression (not a string DSL) over
 // team / platform / label leaves. Every leaf value lands in Cypher params.
 //
