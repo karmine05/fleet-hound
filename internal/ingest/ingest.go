@@ -321,6 +321,11 @@ func (in *Ingestion) CreateConstraints(ctx context.Context) error {
 		"CREATE INDEX ON :Host(hostname);",
 		"CREATE INDEX ON :Software(extension_key);",
 		"CREATE INDEX ON :Software(kind);",
+		// Hot filter properties: the graph toolbar filters hosts by platform
+		// and team on every request, and software scope joins land here too.
+		"CREATE INDEX ON :Host(platform);",
+		"CREATE INDEX ON :Host(team_id);",
+		"CREATE INDEX ON :Software(display_name);",
 	} {
 		_ = s.exec(ctx, q, nil)
 	}

@@ -682,6 +682,28 @@ function renderGraph(data, filterDisconnected = true) {
     _graphPending = null;
     _graphSize = { w: width, h: height };
 
+    // Refresh the canonical built-in account set from any payload that
+    // carries it (graph/full, search), then optionally strip built-in user
+    // nodes and their edges. data is copied, never mutated, so toggling the
+    // filter back on restores everything.
+    if (Array.isArray(data.builtin_users) && data.builtin_users.length) {
+        _builtinUserSet = new Set(data.builtin_users.map(u => String(u).toLowerCase()));
+    }
+    if (_hideBuiltinUsers && _builtinUserSet.size) {
+        const keptNodes = data.nodes.filter(n =>
+            !(n && n.type === 'user' && _builtinUserSet.has(String(n.name || '').toLowerCase())));
+        const keptIds = new Set(keptNodes.map(n => n.id));
+        data = {
+            ...data,
+            nodes: keptNodes,
+            links: data.links.filter(l => {
+                const s = typeof l.source === 'object' ? l.source.id : l.source;
+                const t = typeof l.target === 'object' ? l.target.id : l.target;
+                return keptIds.has(s) && keptIds.has(t);
+            }),
+        };
+    }
+
     container.selectAll("*").remove();
 
     let nodesToRender;
@@ -4769,13 +4791,32 @@ async function refreshEnricherStatus() {
         else if (s.running) pill.classList.add('is-running');
         const text = document.getElementById('enricher-pill-text');
         if (text) {
-            const total = s.items_categorized_total || 0;
-            const queue = s.queue_remaining || 0;
-            text.textContent = `${total.toLocaleString()} enriched · ${queue.toLocaleString()} left`;
+            // Live DB counts, not the lifetime counter: the pill must never
+            // claim more (or fewer) categorized items than the graph shows.
+            const cat = s.categorized_live || 0;
+            const cand = s.queue_candidates || 0;
+            text.textContent = `${cat.toLocaleString()} categorized · ${cand.toLocaleString()} candidates`;
         }
+        const setTxt = (id, v) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = (v || 0).toLocaleString();
+        };
         document.getElementById('enricher-last-tick').textContent = s.last_tick_iso || '—';
-        document.getElementById('enricher-total').textContent = (s.items_categorized_total || 0).toLocaleString();
-        document.getElementById('enricher-queue').textContent = (s.queue_remaining || 0).toLocaleString();
+        const totalEl = document.getElementById('enricher-total');
+        if (totalEl) totalEl.textContent =
+            `${(s.categorized_live || 0).toLocaleString()} / ${(s.software_total || 0).toLocaleString()}`;
+        setTxt('enricher-ready', s.queue_ready);
+        setTxt('enricher-queued', s.queue_cooldown);
+        setTxt('enricher-system', s.queue_system_packages);
+        setTxt('enricher-out-of-scope', s.queue_out_of_scope);
+        setTxt('enricher-extensions', s.queue_extensions);
+        setTxt('enricher-lifetime', s.items_categorized_total);
+        // While a forced pass runs, the button says so (the 30s poll feeds
+        // this; the click handler only manages its own transient states).
+        const runBtn = document.getElementById('enricher-run-now-btn');
+        if (runBtn && !runBtn.disabled) {
+            runBtn.textContent = s.forced_active ? 'Rechecking…' : 'Run now';
+        }
         const errRow = document.getElementById('enricher-error-row');
         const errSpan = document.getElementById('enricher-error');
         if (s.last_error) {
@@ -4809,8 +4850,11 @@ function _wireEnricherUI() {
         try {
             const r = await fetch('/api/enricher/trigger', { method: 'POST' });
             if (r.status === 204) {
-                runBtn.textContent = 'Triggered';
-                setTimeout(refreshEnricherStatus, 800);
+                // The worker wakes within ~1s and runs a forced pass (up to
+                // 250 items, rechecking cooled-down misses); the status poll
+                // flips the button to "Rechecking…" while it runs.
+                runBtn.textContent = 'Recheck started';
+                setTimeout(refreshEnricherStatus, 1500);
             } else if (r.status === 429) {
                 runBtn.textContent = 'Cooldown — try later';
             } else {
@@ -4821,7 +4865,7 @@ function _wireEnricherUI() {
         }
         setTimeout(() => {
             runBtn.disabled = false;
-            runBtn.textContent = 'Run now';
+            refreshEnricherStatus();
         }, 4000);
     });
 }
@@ -6173,6 +6217,7 @@ document.addEventListener('DOMContentLoaded', function () {
     _wireExtensionsUI();
     _wireSoftwareUniverseUI();
     _initGraphColorMode();
+    _initHideBuiltinToggle();
     renderPinTray();
     _renderGraphTrail();
     const pinBtn = document.getElementById('graph-selection-pin');
@@ -6632,6 +6677,30 @@ function pivotGraph(node, preset) {
 // GRAPH COLOR MODE — type or software category
 // ========================================
 let _graphColorMode = HOUND.store.get('hound.graphColorMode', 'type') === 'bucket' ? 'bucket' : 'type';
+
+// Built-in/service accounts (root, Guest, Administrator, ...) are fleet-hygiene
+// noise in exploratory views; hidden by default, surfaced as Shadow IT
+// "Default Accounts" detections instead. The canonical list ships with every
+// graph/search payload (builtin_users); the set persists across renders so
+// payloads without the field (correlate, host graph) stay filtered too.
+let _hideBuiltinUsers = HOUND.store.get('hound.hideBuiltinUsers', true) !== false;
+let _builtinUserSet = new Set();
+
+function _initHideBuiltinToggle() {
+    const btn = document.getElementById('graph-builtin-toggle');
+    if (!btn) return;
+    const sync = () => {
+        btn.classList.toggle('active', _hideBuiltinUsers);
+        btn.setAttribute('aria-pressed', String(_hideBuiltinUsers));
+    };
+    sync();
+    btn.addEventListener('click', () => {
+        _hideBuiltinUsers = !_hideBuiltinUsers;
+        HOUND.store.set('hound.hideBuiltinUsers', _hideBuiltinUsers);
+        sync();
+        if (currentData) renderGraph(currentData);
+    });
+}
 
 function _initGraphColorMode() {
     const sel = document.getElementById('graph-color-mode');

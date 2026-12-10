@@ -479,6 +479,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		outlierQuery := fmt.Sprintf(`
                 MATCH (s:Software)-[:INSTALLED_ON]->(h:Host)
                 WHERE 1=1 %s
+                OPTIONAL MATCH (s)-[:IN_CATEGORY]->(cat:Category)
                 WITH s.name AS software_name,
                      coalesce(s.display_name, s.name) AS display_name,
                      s.last_version AS version,
@@ -486,12 +487,13 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
                      s.sources AS db_sources,
                      s.risk_band AS ext_band, s.risk_score AS ext_score,
                      coalesce(s.is_builtin, false) AS ext_builtin,
+                     collect(DISTINCT cat.bucket) AS buckets,
                      COUNT(DISTINCT h) AS host_count,
                      COLLECT(DISTINCT h.hostname) AS hosts,
                      COLLECT(DISTINCT h.platform) AS platforms
                 WHERE host_count <= $outlier_threshold
                 RETURN software_name, display_name, version, host_count, hosts, platforms,
-                       db_category, db_desc, db_sources, ext_band, ext_score, ext_builtin
+                       db_category, db_desc, db_sources, ext_band, ext_score, ext_builtin, buckets
                 ORDER BY host_count ASC, display_name ASC
             `, scope)
 		filterParams["outlier_threshold"] = outlierThreshold
@@ -529,6 +531,14 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					riskLevel = lvl
 					riskReason = fmt.Sprintf("Risk is %s from the browser-extension risk score (%s/100, band %s). Installed on %d host(s).",
 						strings.ToUpper(riskLevel), pyStr(rec["ext_score"]), band, hostCount)
+				}
+			}
+			// Rarity x sensitivity: rare software in a security-sensitive
+			// derived category is the core shadow-IT anomaly.
+			if riskLevel != "high" {
+				if sb := sensitiveBucketOf(stringsOf(rec["buckets"])); sb != "" {
+					riskLevel = "high"
+					riskReason = fmt.Sprintf("Risk is HIGH: installed on only %d host(s) AND classified in the sensitive category '%s' - rare plus sensitive is the core shadow-IT anomaly.", hostCount, sb)
 				}
 			}
 			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, hostCount) {
@@ -793,6 +803,69 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		}
 	}
 
+	// ===== DETECTION 4: Default / built-in accounts =====
+	// Built-in and service accounts should not be doing day-to-day work. They
+	// are also the noise that floods exploratory views, so the UI hides them
+	// behind a toggle while still counting them here as a finding.
+	if detectionTypeFilter == "all" || detectionTypeFilter == "builtin_account" {
+		builtinQuery := fmt.Sprintf(`
+                MATCH (u:User)-[:USES]->(h:Host)
+                WHERE toLower(u.username) IN $builtin_users %s
+                WITH u.username AS username,
+                     COUNT(DISTINCT h) AS host_count,
+                     COLLECT(DISTINCT h.hostname) AS hosts,
+                     COLLECT(DISTINCT h.platform) AS platforms
+                RETURN username, host_count, hosts, platforms
+                ORDER BY host_count DESC, username ASC
+            `, scope)
+		rows, err := d.DB.Query(ctx, builtinQuery, mergeParams(filterParams, map[string]any{
+			"builtin_users": catalog.BuiltinAccountList(),
+		}))
+		if err != nil {
+			return 0, nil, fmt.Errorf("builtin account query: %w", err)
+		}
+		for _, rec := range rows {
+			username := graphdb.AsString(rec["username"])
+			if username == "" {
+				continue
+			}
+			hostCount := asInt(rec["host_count"])
+			riskLevel := "low"
+			riskReason := fmt.Sprintf("Risk is LOW: built-in account '%s' seen on %d host(s) - usually inert, but should be disabled or renamed.", username, hostCount)
+			switch {
+			case catalog.IsSuperuserAccount(username):
+				riskLevel = "high"
+				riskReason = fmt.Sprintf("Risk is HIGH: default superuser account '%s' present on %d host(s). Confirm it is locked to break-glass use and review recent activity.", username, hostCount)
+			case hostCount >= 5:
+				riskLevel = "medium"
+				riskReason = fmt.Sprintf("Risk is MEDIUM: built-in account '%s' present on %d host(s) - disable or rename it and verify it is not used for logins.", username, hostCount)
+			}
+			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, hostCount) {
+				continue
+			}
+			if riskFilter == "all" || riskFilter == riskLevel {
+				detections = append(detections, map[string]any{
+					"id":             fmt.Sprintf("builtin_%d", counter),
+					"software_name":  username,
+					"display_name":   username + " (default account)",
+					"software_type":  "Default Account",
+					"risk_level":     riskLevel,
+					"category":       "Default Accounts",
+					"detection_type": "builtin_account",
+					"host_count":     rec["host_count"],
+					"affected_hosts": listOr(rec["hosts"]),
+					"affected_users": []string{username},
+					"platforms":      listOr(rec["platforms"]),
+					"version":        "—",
+					"recommendation": "Disable or rename default accounts and confirm they are not used for day-to-day work. Review recent activity on hosts where present.",
+					"details":        fmt.Sprintf("Built-in account present on %d host(s).", hostCount),
+					"risk_reason":    riskReason,
+				})
+				counter++
+			}
+		}
+	}
+
 	// ===== Summary =====
 	var high, medium, low int
 	hostSet, userSet := map[string]struct{}{}, map[string]struct{}{}
@@ -846,6 +919,17 @@ func usersOrEmpty(u []string) []string {
 		return []string{}
 	}
 	return u
+}
+
+// sensitiveBucketOf returns the first security-sensitive derived bucket in
+// buckets, or "" when none is sensitive.
+func sensitiveBucketOf(buckets []string) string {
+	for _, b := range buckets {
+		if catalog.IsSensitiveBucket(b) {
+			return b
+		}
+	}
+	return ""
 }
 
 func anyWordMatch(patterns []string, text string) bool {

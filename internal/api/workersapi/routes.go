@@ -72,11 +72,26 @@ func (rt *routes) enricherStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	// Live config wins over a stale status file.
 	snap["enabled"] = c.EnricherEnabled
-	queue := 0
 	if rt.d.DB != nil {
-		queue = enrich.QueueRemaining(r.Context(), rt.d.DB)
+		if st, err := enrich.QueueStats(r.Context(), rt.d.DB); err != nil {
+			slog.Warn("enricher status: queue stats failed", "err", err)
+		} else {
+			// Legacy key keeps its historical meaning (every uncategorized
+			// item, in scope or not) for compatibility; the breakdown below
+			// is what the UI reads — the old single number is what made
+			// "3,529 left" look like a failure when most of it is out of
+			// scope by design.
+			snap["queue_remaining"] = st.Total - st.Categorized
+			snap["software_total"] = st.Total
+			snap["categorized_live"] = st.Categorized
+			snap["queue_extensions"] = st.Extensions
+			snap["queue_out_of_scope"] = st.OutOfScope
+			snap["queue_system_packages"] = st.SystemPackages
+			snap["queue_candidates"] = st.Candidates
+			snap["queue_cooldown"] = st.Cooling
+			snap["queue_ready"] = st.Ready
+		}
 	}
-	snap["queue_remaining"] = queue
 	httpx.WriteJSON(w, http.StatusOK, snap)
 }
 

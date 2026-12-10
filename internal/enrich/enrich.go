@@ -49,18 +49,21 @@ func (o *Options) defaults() {
 }
 
 const (
+	// Never-attempted items lead (categorization_attempts is absent/0 only for
+	// them), then rarest first. The coalesce on sources matches the CLI's
+	// candidate query: very old rows may carry no sources at all. No LIMIT —
+	// the Go side applies IsSystemPackage and trims to the batch.
 	cypherPickUncategorized = `
                 MATCH (s:Software)
                 WHERE s.category IS NULL
-                  AND any(x IN s.sources WHERE x IN $eligible)
+                  AND any(x IN coalesce(s.sources, []) WHERE x IN $eligible)
                   AND coalesce(s.kind, '') <> 'browser_extension'
-                  AND (s.last_categorization_attempt_iso IS NULL
+                  AND ($force OR s.last_categorization_attempt_iso IS NULL
                        OR s.last_categorization_attempt_iso < $cutoff_iso)
                 MATCH (s)-[:INSTALLED_ON]->(h:Host)
-                WITH s.name AS name, COUNT(DISTINCT h) AS host_count
-                RETURN name
-                ORDER BY host_count ASC
-                LIMIT $limit
+                WITH s, COUNT(DISTINCT h) AS host_count
+                RETURN s.name AS name, coalesce(s.sources, []) AS sources, host_count
+                ORDER BY coalesce(s.categorization_attempts, 0) ASC, host_count ASC
                 `
 	cypherMarkMiss = `
                 MATCH (s:Software {name: $name})
@@ -74,7 +77,24 @@ const (
                     s.last_categorized = datetime(),
                     s.enrich_gate_passed = true
                 `
-	cypherQueueRemaining = "MATCH (s:Software) WHERE s.category IS NULL RETURN count(s) AS c"
+	cypherQueueTotals = `
+                MATCH (s:Software)
+                WITH s, s.category IS NOT NULL AS has_cat,
+                     coalesce(s.kind, '') = 'browser_extension' AS is_ext,
+                     any(x IN coalesce(s.sources, []) WHERE x IN $eligible) AS eligible
+                WITH count(s) AS total,
+                     sum(CASE WHEN has_cat THEN 1 ELSE 0 END) AS categorized,
+                     sum(CASE WHEN NOT has_cat AND is_ext THEN 1 ELSE 0 END) AS extensions,
+                     sum(CASE WHEN NOT has_cat AND NOT is_ext AND NOT eligible THEN 1 ELSE 0 END) AS out_of_scope,
+                     sum(CASE WHEN NOT has_cat AND NOT is_ext AND eligible THEN 1 ELSE 0 END) AS candidates
+                RETURN total, categorized, extensions, out_of_scope, candidates`
+	cypherQueueRows = `
+                MATCH (s:Software)
+                WHERE s.category IS NULL
+                  AND coalesce(s.kind, '') <> 'browser_extension'
+                  AND any(x IN coalesce(s.sources, []) WHERE x IN $eligible)
+                RETURN s.name AS name, coalesce(s.sources, []) AS sources,
+                       s.last_categorization_attempt_iso AS attempt`
 )
 
 func nowISO() string { return app.PyISO(time.Now()) }
@@ -99,13 +119,20 @@ func nonNil(c []string) []string {
 	return c
 }
 
-func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int) []string {
+// pickUncategorized returns up to batchSize names worth an attempt. The
+// IsSystemPackage filter is the categorize CLI's (selectCandidates) — the
+// worker used to skip it and burned attempts, and the 7-day failure cooldown,
+// on hundreds of system packages Wikipedia will never know. cutoff selects
+// the cooldown window: the normal 7-day failure cooldown, or the short
+// forceRecheckWindow for a manual "Run now" pass (force also lets older
+// misses back into the pool). Never-attempted items lead.
+func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int, cutoff string, force bool) []string {
 	rows, err := db.Query(ctx, cypherPickUncategorized, map[string]any{
-		"limit":    int64(batchSize),
 		"eligible": catalog.ShadowITSourceList(),
 		// Misses are stamped with an attempt time; without this cooldown the
 		// same rarest-N misses are re-picked forever.
-		"cutoff_iso": cutoffISO(),
+		"cutoff_iso": cutoff,
+		"force":      force,
 	})
 	if err != nil {
 		if graphdb.IsRetryable(err) {
@@ -116,10 +143,20 @@ func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int) []str
 		return nil
 	}
 	var names []string
+	seen := map[string]bool{}
 	for _, r := range rows {
-		if n, ok := r["name"].(string); ok && n != "" {
-			names = append(names, n)
+		if len(names) >= batchSize {
+			break
 		}
+		name, ok := r["name"].(string)
+		if !ok || name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if catalog.IsSystemPackage(name, nil, catalog.SourcesFrom(r["sources"])) {
+			continue
+		}
+		names = append(names, name)
 	}
 	return names
 }
@@ -149,6 +186,7 @@ func writeCategories(ctx context.Context, db *graphdb.DB, name string, cats []st
 type statusFile struct {
 	Enabled               bool  `json:"enabled"`
 	Running               bool  `json:"running"`
+	ForcedActive          bool  `json:"forced_active"`
 	LastTickISO           any   `json:"last_tick_iso"`
 	ItemsCategorizedTotal int64 `json:"items_categorized_total"`
 	LastError             any   `json:"last_error"`
@@ -246,6 +284,27 @@ func fetchBatch(ctx context.Context, client *http.Client, names []string, parall
 	return hits
 }
 
+// processItems resolves one batch and writes results. Returns counts plus how
+// many names came back: picked-returned are transient failures (retried on a
+// later tick without a cooldown stamp).
+func processItems(ctx context.Context, db *graphdb.DB, client *http.Client, o Options, items []string) (enriched, misses, returned int) {
+	hits := fetchBatch(ctx, client, items, o.Parallelism)
+	for _, h := range hits {
+		if ctx.Err() != nil {
+			break
+		}
+		if h.miss {
+			markMiss(ctx, db, h.name)
+			misses++
+			continue
+		}
+		if writeCategories(ctx, db, h.name, h.cats, h.desc) {
+			enriched++
+		}
+	}
+	return enriched, misses, len(hits)
+}
+
 func runTick(ctx context.Context, db *graphdb.DB, status *sharedStatus, client *http.Client, o Options) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -257,25 +316,59 @@ func runTick(ctx context.Context, db *graphdb.DB, status *sharedStatus, client *
 		status.tick("memgraph driver unavailable")
 		return
 	}
-	items := pickUncategorized(ctx, db, o.BatchSize)
+	items := pickUncategorized(ctx, db, o.BatchSize, cutoffISO(), false)
 	if len(items) > 0 {
 		slog.Info(fmt.Sprintf("enricher: tick picked %d uncategorized items", len(items)))
 	}
-	enriched := 0
-	for _, h := range fetchBatch(ctx, client, items, o.Parallelism) {
-		if ctx.Err() != nil {
-			break
-		}
-		if h.miss {
-			markMiss(ctx, db, h.name)
-			continue
-		}
-		if writeCategories(ctx, db, h.name, h.cats, h.desc) {
-			enriched++
-		}
-	}
+	enriched, _, _ := processItems(ctx, db, client, o, items)
 	status.addEnriched(enriched)
 	status.tick(nil)
+}
+
+// forceRecheckWindow bounds a manual "Run now" recheck: misses stamped within
+// the window (i.e. processed by this very pass) are not re-picked, older ones
+// are. forceMaxItems caps one press so a single click cannot pin Wikipedia for
+// half an hour.
+// ponytail: per-press cap; repeated presses (30s trigger cooldown) continue
+// the drain where it left off.
+const (
+	forceRecheckWindow = 90 * time.Second
+	forceMaxItems      = 250
+)
+
+// runForcedTick is what the "Run now" button promises: process now instead of
+// waiting for the next interval tick, and recheck cooled-down misses (the
+// normal pick would return nothing once the pool is exhausted).
+func runForcedTick(ctx context.Context, db *graphdb.DB, status *sharedStatus, client *http.Client, o Options) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("enricher: forced pass failed", "err", r)
+			status.tick(fmt.Sprint(r))
+		}
+	}()
+	status.update(func(st *statusFile) { st.ForcedActive = true })
+	defer status.update(func(st *statusFile) { st.ForcedActive = false })
+	deadline := time.Now().Add(3 * time.Minute)
+	processed := 0
+	for processed < forceMaxItems && ctx.Err() == nil && time.Now().Before(deadline) {
+		items := pickUncategorized(ctx, db, min(o.BatchSize, forceMaxItems-processed),
+			app.PyISO(time.Now().Add(-forceRecheckWindow)), true)
+		if len(items) == 0 {
+			break
+		}
+		enriched, misses, returned := processItems(ctx, db, client, o, items)
+		processed += len(items)
+		status.addEnriched(enriched)
+		status.tick(nil)
+		slog.Info(fmt.Sprintf("enricher: forced pass batch=%d enriched=%d misses=%d transient=%d total=%d",
+			len(items), enriched, misses, len(items)-returned, processed))
+		if returned == 0 {
+			// Every lookup was transient — Wikipedia unreachable; stop rather
+			// than spin until the deadline.
+			slog.Warn("enricher: forced pass stopping, all lookups transient")
+			break
+		}
+	}
 }
 
 func loop(ctx context.Context, db *graphdb.DB, status *sharedStatus, o Options) {
@@ -284,6 +377,7 @@ func loop(ctx context.Context, db *graphdb.DB, status *sharedStatus, o Options) 
 		slog.Info("enricher: loop exited")
 	}()
 	lastTrigger := workerutil.TriggerMtime(o.TriggerPath)
+	seenTrigger := lastTrigger // a trigger that predates startup is not ours to run
 	client := newHTTPClient()
 	// One-shot per leader start: drop enrichments written before the
 	// software-relevance gate (idempotent, cheap once clean).
@@ -296,7 +390,15 @@ func loop(ctx context.Context, db *graphdb.DB, status *sharedStatus, o Options) 
 	}
 	for ctx.Err() == nil {
 		started := time.Now()
-		runTick(ctx, db, status, client, o)
+		if lastTrigger != seenTrigger {
+			// The trigger file advanced (the "Run now" button): a forced pass
+			// that rechecks cooled-down misses, not the cooldown-respecting
+			// tick that would pick nothing.
+			seenTrigger = lastTrigger
+			runForcedTick(ctx, db, status, client, o)
+		} else {
+			runTick(ctx, db, status, client, o)
+		}
 		// Sleep until next tick OR until the trigger file mtime advances.
 		wait := math.Max(1, float64(o.IntervalSec)-time.Since(started).Seconds())
 		lastTrigger = workerutil.SleepUntil(ctx, time.Now().Add(time.Duration(wait*float64(time.Second))),
@@ -369,6 +471,7 @@ func ReadStatus(statusPath string) map[string]any {
 	return map[string]any{
 		"enabled":                 pyTruthy(d["enabled"]),
 		"running":                 pyTruthy(d["running"]),
+		"forced_active":           pyTruthy(d["forced_active"]),
 		"last_tick_iso":           d["last_tick_iso"],
 		"items_categorized_total": pyInt(d["items_categorized_total"]),
 		"last_error":              d["last_error"],
@@ -380,16 +483,74 @@ func FireTrigger(triggerPath string, cooldownSec float64) (bool, float64) {
 	return workerutil.FireTrigger(triggerPath, cooldownSec, "enricher")
 }
 
-// QueueRemaining replaces queue_remaining(driver_provider): count of
-// uncategorized eligible software; 0 when the DB is unavailable.
-func QueueRemaining(ctx context.Context, db *graphdb.DB) int {
+// QueueBreakdown is the honest breakdown behind the enricher pill. The old single
+// "queue_remaining" number flattened everything — live progress, real app
+// candidates, system packages, package-manager feeds and browser extensions —
+// into one misleading total. Candidates apply the same IsSystemPackage filter
+// as the worker's pick and the categorize CLI, so the badge can never
+// disagree with what the worker would actually process.
+type QueueBreakdown struct {
+	Total          int `json:"software_total"`
+	Categorized    int `json:"categorized_live"`
+	Extensions     int `json:"queue_extensions"`
+	OutOfScope     int `json:"queue_out_of_scope"`
+	SystemPackages int `json:"queue_system_packages"`
+	Candidates     int `json:"queue_candidates"`
+	Cooling        int `json:"queue_cooldown"`
+	Ready          int `json:"queue_ready"`
+}
+
+// QueueStats replaces queue_remaining: one aggregate plus the candidate rows,
+// classified in Go. 0-values when the DB is unavailable (same contract as the
+// function it replaces).
+func QueueStats(ctx context.Context, db *graphdb.DB) (QueueBreakdown, error) {
+	var st QueueBreakdown
 	if db == nil {
-		return 0
+		return st, nil
 	}
-	rec, err := db.Single(ctx, cypherQueueRemaining, nil)
-	if err != nil || rec == nil {
-		return 0
+	params := map[string]any{"eligible": catalog.ShadowITSourceList()}
+	rec, err := db.Single(ctx, cypherQueueTotals, params)
+	if err != nil {
+		return st, fmt.Errorf("queue totals: %w", err)
 	}
-	n, _ := graphdb.AsInt64(rec["c"])
+	if rec != nil {
+		st.Total, st.Categorized = queueInt(rec["total"]), queueInt(rec["categorized"])
+		st.Extensions, st.OutOfScope = queueInt(rec["extensions"]), queueInt(rec["out_of_scope"])
+	}
+	rows, err := db.Query(ctx, cypherQueueRows, params)
+	if err != nil {
+		return st, fmt.Errorf("queue rows: %w", err)
+	}
+	st.SystemPackages, st.Candidates, st.Cooling, st.Ready = classifyQueueRows(rows, cutoffISO())
+	return st, nil
+}
+
+// classifyQueueRows is the pure half of QueueStats: dedupe by name, split
+// system packages out, then split the rest into cooling (attempt stamped
+// within the failure-cooldown window) and ready.
+func classifyQueueRows(rows []map[string]any, cutoff string) (system, candidates, cooling, ready int) {
+	seen := map[string]bool{}
+	for _, r := range rows {
+		name, ok := r["name"].(string)
+		if !ok || name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if catalog.IsSystemPackage(name, nil, catalog.SourcesFrom(r["sources"])) {
+			system++
+			continue
+		}
+		candidates++
+		if attempt, ok := r["attempt"].(string); ok && attempt >= cutoff {
+			cooling++
+		} else {
+			ready++
+		}
+	}
+	return system, candidates, cooling, ready
+}
+
+func queueInt(v any) int {
+	n, _ := graphdb.AsInt64(v)
 	return int(n)
 }

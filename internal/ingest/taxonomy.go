@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	"github.com/karmine05/fleet-hound/internal/catalog"
 )
@@ -10,9 +11,10 @@ import (
 // DeriveTaxonomy folds property-only concepts (team, platform, category) and
 // repackaged concepts (app family, vendor) into first-class graph nodes with
 // edges, so traversals, colors and filters can use them. Every step is
-// idempotent: edges carry the slug they were built for and stale edges are
-// deleted by property comparison before the next MERGE, so repeated runs
-// converge without a full rewrite.
+// idempotent: before each MERGE pass, stale edges are deleted by comparing
+// them against the software's or host's CURRENT values (set membership for
+// multi-valued categories, inequality otherwise), so repeated runs converge
+// without a full rewrite.
 //
 // Failures are non-fatal by contract: the caller logs and continues; the
 // derived layer rebuilds on the next ETL cycle.
@@ -40,8 +42,10 @@ func (in *Ingestion) DeriveTaxonomy(ctx context.Context) error {
 
 func deriveTeams(ctx context.Context, s *sess) error {
 	if err := s.exec(ctx,
+		// NULL team_id means the host has no team, so any IN_TEAM edge on it
+		// is stale; requiring IS NOT NULL would leak those edges forever.
 		"MATCH (h:Host)-[o:IN_TEAM]->(t:Team) "+
-			"WHERE h.team_id IS NOT NULL AND toString(h.team_id) <> t.fleet_id DELETE o", nil); err != nil {
+			"WHERE h.team_id IS NULL OR toString(h.team_id) <> t.fleet_id DELETE o", nil); err != nil {
 		return err
 	}
 	err := s.exec(ctx,
@@ -56,7 +60,7 @@ func deriveTeams(ctx context.Context, s *sess) error {
 func derivePlatforms(ctx context.Context, s *sess) error {
 	if err := s.exec(ctx,
 		"MATCH (h:Host)-[o:RUNS]->(p:Platform) "+
-			"WHERE h.platform IS NOT NULL AND h.platform <> p.name DELETE o", nil); err != nil {
+			"WHERE h.platform IS NULL OR h.platform <> p.name DELETE o", nil); err != nil {
 		return err
 	}
 	err := s.exec(ctx,
@@ -68,30 +72,71 @@ func derivePlatforms(ctx context.Context, s *sess) error {
 
 func deriveCategories(ctx context.Context, s *sess) error {
 	recs, err := s.rows(ctx,
-		"MATCH (s:Software) WHERE s.category IS NOT NULL AND s.category <> '' "+
-			"RETURN s.name AS name, s.category AS cat", nil)
+		"MATCH (s:Software) RETURN s.name AS name, s.category AS cat", nil)
 	if err != nil {
 		return err
 	}
+	// desired maps EVERY software node to the category slugs it should keep,
+	// including nodes whose category was cleared (empty slug list), so their
+	// stale edges get deleted too. The old slug-vs-slug comparison could never
+	// fire: an edge's slug is always set equal to its target's MERGE key.
+	type want struct {
+		name  string
+		slugs []string
+	}
+	byName := make(map[string]*want, len(recs))
+	order := make([]string, 0, len(recs))
 	pairs := make([]map[string]any, 0, len(recs))
 	for _, r := range recs {
-		name, cat := orStrNil(r["name"]), orStrNil(r["cat"])
-		if name == "" || cat == "" {
+		name := orStrNil(r["name"])
+		if name == "" {
 			continue
 		}
-		bucket := catalog.CategoryBucketFor(cat, name)
-		pairs = append(pairs, map[string]any{
-			"name": name, "slug": catalog.CategorySlug(cat), "cat": cat,
-			"bucket": bucket, "parent": catalog.CategoryParent(bucket),
-		})
+		w := byName[name]
+		if w == nil {
+			w = &want{name: name}
+			byName[name] = w
+			order = append(order, name)
+		}
+		for _, cat := range catList(r["cat"]) {
+			slug := catalog.CategorySlug(cat)
+			// Bucket comes from the category text alone, so every member of a
+			// shared Category node computes the same value — no last-write-wins.
+			bucket := catalog.CategoryBucketFor(cat)
+			pairs = append(pairs, map[string]any{
+				"name": name, "slug": slug, "cat": cat,
+				"bucket": bucket, "parent": catalog.CategoryParent(bucket),
+			})
+			w.slugs = append(w.slugs, slug)
+		}
+	}
+	desired := make([]map[string]any, 0, len(order))
+	for _, name := range order {
+		slugs := byName[name].slugs
+		if slugs == nil {
+			slugs = []string{}
+		}
+		desired = append(desired, map[string]any{"name": name, "slugs": slugs})
 	}
 	if err := s.exec(ctx,
-		"MATCH (s:Software)-[o:IN_CATEGORY]->(c:Category) WHERE o.slug <> c.slug DELETE o", nil); err != nil {
+		"UNWIND $desired AS d "+
+			"MATCH (s:Software {name: d.name})-[o:IN_CATEGORY]->() "+
+			"WHERE NOT (o.slug IN d.slugs) DELETE o",
+		map[string]any{"desired": desired}); err != nil {
 		return err
 	}
 	if len(pairs) == 0 {
 		return nil
 	}
+	// Different category texts can normalize to one slug; sorting makes the
+	// winning c.name deterministic across runs.
+	sort.Slice(pairs, func(i, j int) bool {
+		si, sj := pairs[i]["slug"].(string), pairs[j]["slug"].(string)
+		if si != sj {
+			return si < sj
+		}
+		return pairs[i]["cat"].(string) < pairs[j]["cat"].(string)
+	})
 	err = s.exec(ctx,
 		"UNWIND $pairs AS p "+
 			"MERGE (c:Category {slug: p.slug}) SET c.name = p.cat, c.bucket = p.bucket, c.parent = p.parent "+
@@ -141,12 +186,20 @@ func deriveFamiliesAndVendors(ctx context.Context, s *sess) error {
 		vend := catalog.VendorFor(in)
 		vends = append(vends, map[string]any{"name": name, "vendor": vend})
 	}
+	// Delete edges that disagree with each software's CURRENT family/vendor,
+	// matched per software (each appears exactly once here). The old
+	// slug-vs-slug comparison could never fire: an edge's slug is always set
+	// equal to its target's MERGE key.
 	if err := s.exec(ctx,
-		"MATCH (s:Software)-[o:PART_OF]->(f:AppFamily) WHERE o.slug <> f.slug DELETE o", nil); err != nil {
+		"UNWIND $fams AS p "+
+			"MATCH (s:Software {name: p.name})-[o:PART_OF]->() WHERE o.slug <> p.family DELETE o",
+		map[string]any{"fams": fams}); err != nil {
 		return err
 	}
 	if err := s.exec(ctx,
-		"MATCH (s:Software)-[o:PUBLISHED_BY]->(v:Vendor) WHERE o.slug <> v.slug DELETE o", nil); err != nil {
+		"UNWIND $vends AS p "+
+			"MATCH (s:Software {name: p.name})-[o:PUBLISHED_BY]->() WHERE o.slug <> p.vendor DELETE o",
+		map[string]any{"vends": vends}); err != nil {
 		return err
 	}
 	if len(fams) == 0 {
@@ -177,4 +230,34 @@ func orStrNil(v any) string {
 		return str
 	}
 	return fmt.Sprint(v)
+}
+
+// catList normalizes the Software.category property into a string slice: the
+// enricher stores a list, but very old rows may carry a bare string. Without
+// this the driver's []any lands in fmt.Sprint and renders as "[Application]".
+func catList(v any) []string {
+	switch t := v.(type) {
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			if str := orStrNil(e); str != "" {
+				out = append(out, str)
+			}
+		}
+		return out
+	case []string:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			if e != "" {
+				out = append(out, e)
+			}
+		}
+		return out
+	case string:
+		if t == "" {
+			return nil
+		}
+		return []string{t}
+	}
+	return nil
 }

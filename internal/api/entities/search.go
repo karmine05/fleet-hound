@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/karmine05/fleet-hound/internal/app"
+	"github.com/karmine05/fleet-hound/internal/catalog"
 	"github.com/karmine05/fleet-hound/internal/hostfilter"
 	"github.com/karmine05/fleet-hound/internal/httpx"
 )
@@ -430,6 +431,9 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 		"platform_filter": platformFilter,
 		"node_count":      len(nodes),
 		"link_count":      len(links),
+		// Canonical built-in account list so the UI can hide them behind a
+		// toggle without keeping a second copy of the list.
+		"builtin_users": catalog.BuiltinAccountList(),
 	})
 	return nil
 }

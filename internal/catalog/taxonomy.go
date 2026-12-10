@@ -10,15 +10,18 @@ import (
 // shaped bucket tree so the UI can color, treemap and filter the fleet by
 // what software IS, without an operator-curated file in the loop.
 //
-// Rules are ordered; first match wins. Both the category string and the
-// software name are searched so un-enriched nodes still land somewhere sane.
+// Rules are ordered; first match wins. Only the category text is searched:
+// feeding software names in as a fallback signal misbucketed whole categories
+// (a member named "netplan-generator" contains "tor" and dragged its
+// category into VPN & Privacy), and deriveCategories only ever sees enriched
+// software, so the name signal had no un-enriched nodes left to help.
 
 // CategoryBucket is one leaf of the taxonomy tree.
 type CategoryBucket struct {
 	Name   string   `json:"name"`
 	Parent string   `json:"parent,omitempty"`
 	Order  int      `json:"-"`
-	Hits   []string `json:"-"` // lowercased needles matched against category+name
+	Hits   []string `json:"-"` // lowercased needles matched against the category text
 }
 
 // categoryTree is the single source of truth for buckets and parents.
@@ -45,10 +48,18 @@ var categoryTree = []CategoryBucket{
 
 var uncategorised = CategoryBucket{Name: "Uncategorised", Order: 999}
 
-// categoryOrder assigns stable order to every bucket.
+// categoryOrder assigns stable order to every bucket, and precompiles the
+// word-boundary patterns for short needles.
+var shortNeedleRe = map[string]*regexp.Regexp{}
+
 func init() {
 	for i := range categoryTree {
 		categoryTree[i].Order = i
+		for _, n := range categoryTree[i].Hits {
+			if len(n) <= 4 {
+				shortNeedleRe[n] = regexp.MustCompile(`\b` + regexp.QuoteMeta(n) + `\b`)
+			}
+		}
 	}
 }
 
@@ -77,19 +88,29 @@ func CategorySlug(s string) string {
 
 var versionRe = regexp.MustCompile(`\d+(\.\d+)*`)
 
-// CategoryBucketFor folds a free-text category (and the software name as a
-// fallback signal) into a bucket name from categoryTree, or "Uncategorised".
-func CategoryBucketFor(category, name string) string {
-	hay := strings.ToLower(category + " " + name)
+// CategoryBucketFor folds a free-text category into a bucket name from
+// categoryTree, or "Uncategorised".
+func CategoryBucketFor(category string) string {
+	hay := strings.ToLower(category)
 	hay = strings.ReplaceAll(hay, "_", " ")
 	for _, b := range categoryTree {
 		for _, needle := range b.Hits {
-			if strings.Contains(hay, needle) {
+			if needleHit(hay, needle) {
 				return b.Name
 			}
 		}
 	}
 	return uncategorised.Name
+}
+
+// needleHit matches needles of four characters or fewer only on word
+// boundaries, so "tor" does not fire inside "generator" and "ide" not inside
+// "video"; longer needles keep plain substring matching.
+func needleHit(hay, needle string) bool {
+	if re, ok := shortNeedleRe[needle]; ok {
+		return re.MatchString(hay)
+	}
+	return strings.Contains(hay, needle)
 }
 
 // CategoryParent returns the parent bucket name for a bucket, or "".

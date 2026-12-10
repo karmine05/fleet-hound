@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/karmine05/fleet-hound/internal/catalog"
 	"github.com/karmine05/fleet-hound/internal/graphdb"
 	"github.com/karmine05/fleet-hound/internal/hostfilter"
 	"github.com/karmine05/fleet-hound/internal/httpx"
@@ -394,6 +395,9 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 		}
 	}
 	resp["nodes"], resp["links"] = nodes, links
+	// Canonical built-in account list so the UI can hide them behind a toggle
+	// without keeping a second copy of the list.
+	resp["builtin_users"] = catalog.BuiltinAccountList()
 	httpx.WriteJSON(w, http.StatusOK, resp)
 	return nil
 }

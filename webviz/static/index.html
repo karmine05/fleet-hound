@@ -87,7 +87,8 @@
         <div class="topbar-actions">
             <span id="topbar-meta" class="topbar-meta" hidden></span>
             <button id="enricher-pill" class="enricher-pill" type="button"
-                    aria-label="Enricher status" aria-haspopup="dialog" hidden>
+                    aria-label="Enricher status" aria-haspopup="dialog"
+                    title="Software enrichment (local catalog + Wikipedia). Click for the full breakdown." hidden>
                 <span class="enricher-dot" id="enricher-dot"></span>
                 <span id="enricher-pill-text">enricher…</span>
             </button>
@@ -95,10 +96,20 @@
                  aria-label="Enricher details" hidden>
                 <div class="enricher-popover-row"><strong>Last tick:</strong>
                     <span id="enricher-last-tick">—</span></div>
-                <div class="enricher-popover-row"><strong>Categorized total:</strong>
-                    <span id="enricher-total">0</span></div>
-                <div class="enricher-popover-row"><strong>Queue remaining:</strong>
-                    <span id="enricher-queue">0</span></div>
+                <div class="enricher-popover-row" title="Software with a category right now (local catalog + Wikipedia)">
+                    <strong>Categorized:</strong> <span id="enricher-total">0</span></div>
+                <div class="enricher-popover-row" title="App candidates never tried yet — the next worker tick takes these first">
+                    <strong>Ready to enrich:</strong> <span id="enricher-ready">0</span></div>
+                <div class="enricher-popover-row" title="App candidates already tried and on the failure cooldown (default 7 days). Run now rechecks them.">
+                    <strong>Queued (cooldown):</strong> <span id="enricher-queued">0</span></div>
+                <div class="enricher-popover-row" title="System packages and library feeds — skipped by design, not a backlog">
+                    <strong>Skipped as system:</strong> <span id="enricher-system">0</span></div>
+                <div class="enricher-popover-row" title="deb/python/npm package-manager inventories — not applications, out of scope for app enrichment">
+                    <strong>Out of scope (pkg feeds):</strong> <span id="enricher-out-of-scope">0</span></div>
+                <div class="enricher-popover-row" title="Browser extensions are scored by the separate extensions worker">
+                    <strong>Browser extensions:</strong> <span id="enricher-extensions">0</span></div>
+                <div class="enricher-popover-row" title="Enrichments written by this install since it first ran — includes items later cleared by re-ingests or the non-software purge">
+                    <strong>Lifetime enrichments:</strong> <span id="enricher-lifetime">0</span></div>
                 <div class="enricher-popover-row enricher-error" id="enricher-error-row" hidden>
                     <strong>Last error:</strong>
                     <span id="enricher-error">—</span>
@@ -178,6 +189,10 @@
                 <option value="type">Color: type</option>
                 <option value="bucket">Color: category</option>
             </select>
+            <button id="graph-builtin-toggle" class="btn btn-ghost active" aria-pressed="true"
+                    title="Hide built-in and service accounts (root, Guest, Administrator, ...) from the graph">
+                Hide default accounts
+            </button>
             <span id="pathfinder-status" class="pathfinder-status" hidden></span>
         </div>
 
@@ -586,6 +601,7 @@
                         <option value="outlier">Outlier Software</option>
                         <option value="high_risk">High-Risk Categories</option>
                         <option value="version_sprawl">Version Sprawl</option>
+                        <option value="builtin_account">Default Accounts</option>
                     </select>
                 </div>
 
