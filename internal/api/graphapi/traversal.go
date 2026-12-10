@@ -297,6 +297,24 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ?types=host,software narrows the ego network to the node types the
+	// caller's pivot preset cares about; links with a filtered endpoint drop.
+	allowed := map[string]bool{}
+	if typesRaw := strings.TrimSpace(r.URL.Query().Get("types")); typesRaw != "" {
+		for _, t := range strings.Split(typesRaw, ",") {
+			if t = strings.ToLower(strings.TrimSpace(t)); t != "" {
+				allowed[t] = true
+			}
+		}
+	}
+	keepType := func(obj map[string]any) bool {
+		if len(allowed) == 0 {
+			return true
+		}
+		t, _ := obj["type"].(string)
+		return allowed[t]
+	}
+
 	var order []string
 	nodesByID := map[string]map[string]any{}
 	put := func(obj map[string]any) {
@@ -311,7 +329,7 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 	links := []any{}
 	for _, rec := range recs {
 		for _, gn := range []any{rec.n, rec.m} {
-			if obj := serializeGraphNode(gn); obj != nil {
+			if obj := serializeGraphNode(gn); obj != nil && keepType(obj) {
 				put(obj)
 				n, _ := asNode(gn)
 				byElement[n.ElementId] = obj

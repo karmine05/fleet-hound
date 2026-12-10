@@ -1,7 +1,10 @@
 package graphapi
 
 import (
+	"context"
 	"net/http"
+	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -106,12 +109,143 @@ func (h *handlers) graphFull(w http.ResponseWriter, r *http.Request) {
 		h.fullGraphError(w, err)
 		return
 	}
-	if err := h.graphFullQuery(w, r, frag, params); err != nil {
+	// Software-side scope (category/kinds/family/vendor/source): resolve the
+	// selected software names (and the hosts carrying them) first, then filter
+	// software and host/user queries by membership, so the whole view narrows
+	// together. Memgraph's EXISTS() rejects WHERE inside a pattern, so each
+	// dimension is its own join query, intersected in Go.
+	scopeNames, scopeHosts, active, serr := h.resolveSoftwareScope(r.Context(), r.URL.Query())
+	if serr != nil {
+		h.fullGraphError(w, serr)
+		return
+	}
+	swFrag, hostRestrict := "", ""
+	if active {
+		swFrag = " AND s.name IN $sw_scope_names"
+		hostRestrict = " AND h.fleet_host_id IN $sw_scope_hosts"
+		params["sw_scope_names"] = anySlice(scopeNames)
+		params["sw_scope_hosts"] = anySliceI64(scopeHosts)
+	}
+	if err := h.graphFullQuery(w, r, frag, params, swFrag, hostRestrict); err != nil {
 		h.fullGraphError(w, err)
 	}
 }
 
-func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag string, params map[string]any) error {
+// resolveSoftwareScope returns the software names selected by the
+// software-side scope params plus the distinct host ids carrying them.
+// active is false when no scope param is set.
+func (h *handlers) resolveSoftwareScope(ctx context.Context, q url.Values) (names []string, hosts []int64, active bool, err error) {
+	db := h.d.DB
+	sets := make([]map[string]struct{}, 0, 5)
+	collect := func(cypher string, params map[string]any) error {
+		recs, qerr := db.Query(ctx, cypher, params)
+		if qerr != nil {
+			return qerr
+		}
+		set := make(map[string]struct{}, len(recs))
+		for _, rec := range recs {
+			if n, ok := rec["name"].(string); ok {
+				set[n] = struct{}{}
+			}
+		}
+		sets = append(sets, set)
+		return nil
+	}
+	if cat := strings.ToLower(strings.TrimSpace(q.Get("category"))); cat != "" && !strings.EqualFold(cat, "all") {
+		if cerr := collect("MATCH (s:Software)-[:IN_CATEGORY]->(c:Category) "+
+			"WHERE c.slug = $cat OR toLower(c.bucket) = $cat OR toLower(c.bucket) = $catSp "+
+			"   OR toLower(c.name) CONTAINS toLower($cat) "+
+			"RETURN DISTINCT s.name AS name",
+			map[string]any{"cat": cat, "catSp": strings.ReplaceAll(cat, "-", " ")}); cerr != nil {
+			return nil, nil, false, cerr
+		}
+	}
+	if kindsRaw := strings.TrimSpace(q.Get("kinds")); kindsRaw != "" && !strings.EqualFold(kindsRaw, "all") {
+		if cerr := collect("MATCH (s:Software) WHERE s.kind IN $kinds RETURN DISTINCT s.name AS name",
+			map[string]any{"kinds": csvSplit(kindsRaw)}); cerr != nil {
+			return nil, nil, false, cerr
+		}
+	}
+	if fam := strings.ToLower(strings.TrimSpace(q.Get("family"))); fam != "" && !strings.EqualFold(fam, "all") {
+		if cerr := collect("MATCH (s:Software)-[:PART_OF]->(:AppFamily {slug: $fam}) "+
+			"RETURN DISTINCT s.name AS name", map[string]any{"fam": fam}); cerr != nil {
+			return nil, nil, false, cerr
+		}
+	}
+	if ven := strings.ToLower(strings.TrimSpace(q.Get("vendor"))); ven != "" && !strings.EqualFold(ven, "all") {
+		if cerr := collect("MATCH (s:Software)-[:PUBLISHED_BY]->(:Vendor {slug: $ven}) "+
+			"RETURN DISTINCT s.name AS name", map[string]any{"ven": ven}); cerr != nil {
+			return nil, nil, false, cerr
+		}
+	}
+	if srcRaw := strings.TrimSpace(q.Get("source")); srcRaw != "" && !strings.EqualFold(srcRaw, "all") {
+		if cerr := collect("MATCH (s:Software) "+
+			"WHERE any(_src IN coalesce(s.sources, []) WHERE _src IN $srcs) "+
+			"RETURN DISTINCT s.name AS name", map[string]any{"srcs": csvSplit(srcRaw)}); cerr != nil {
+			return nil, nil, false, cerr
+		}
+	}
+	if len(sets) == 0 {
+		return nil, nil, false, nil
+	}
+	names = make([]string, 0, len(sets[0]))
+	for n := range sets[0] {
+		names = append(names, n)
+	}
+	for _, set := range sets[1:] {
+		kept := names[:0]
+		for _, n := range names {
+			if _, ok := set[n]; ok {
+				kept = append(kept, n)
+			}
+		}
+		names = kept
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		recs, herr := db.Query(ctx,
+			"MATCH (s:Software)-[:INSTALLED_ON]->(h:Host) WHERE s.name IN $names "+
+				"RETURN DISTINCT h.fleet_host_id AS fid", map[string]any{"names": names})
+		if herr != nil {
+			return nil, nil, false, herr
+		}
+		hosts = make([]int64, 0, len(recs))
+		for _, rec := range recs {
+			if fid, ok := graphdb.AsInt64(rec["fid"]); ok {
+				hosts = append(hosts, fid)
+			}
+		}
+	}
+	return names, hosts, true, nil
+}
+
+func csvSplit(raw string) []string {
+	out := make([]string, 0, 4)
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func anySlice(vals []string) []any {
+	out := make([]any, len(vals))
+	for i, v := range vals {
+		out[i] = v
+	}
+	return out
+}
+
+func anySliceI64(vals []int64) []any {
+	out := make([]any, len(vals))
+	for i, v := range vals {
+		out[i] = v
+	}
+	return out
+}
+
+func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag string, params map[string]any, swFrag, hostRestrict string) error {
 	ctx, db := r.Context(), h.d.DB
 	nodes := []map[string]any{}
 	nodeIDs := map[string]struct{}{}
@@ -122,7 +256,7 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 
 	hostRecs, err := db.Query(ctx, "MATCH (h:Host) "+
 		"WHERE (EXISTS((h)<-[:USES]-(:User)) OR EXISTS((h)<-[:INSTALLED_ON]-(:Software)))"+
-		frag+
+		frag+hostRestrict+
 		" RETURN h.fleet_host_id AS fleet_host_id, "+
 		"        h.hostname AS hostname, h.os_version AS os_version, "+
 		"        h.platform AS platform, h.team_id AS team_id, "+
@@ -148,7 +282,7 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 	}
 
 	userRecs, err := db.Query(ctx, "MATCH (u:User)-[:USES]->(h:Host) "+
-		"WHERE 1=1"+frag+
+		"WHERE 1=1"+frag+hostRestrict+
 		" RETURN DISTINCT u.username AS username, u.email AS email, "+
 		"        u.fullname AS fullname", params)
 	if err != nil {
@@ -159,12 +293,12 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 	}
 
 	swRecs, err := db.Query(ctx, "MATCH (s:Software)-[:INSTALLED_ON]->(h:Host) "+
-		"WHERE 1=1"+frag+
+		"WHERE 1=1"+frag+swFrag+
 		" WITH s, COUNT(DISTINCT h) AS host_count "+
 		"ORDER BY host_count DESC "+
 		"LIMIT 50 "+
 		"RETURN s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, "+
-		"        s.category AS category, "+
+		"        s.category AS category, s.kind AS kind, "+
 		"        s.wikidata_description AS description, "+
 		"        host_count", params)
 	if err != nil {
@@ -184,6 +318,9 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 		}
 		if truthy(rec["description"]) {
 			n["description"] = rec["description"]
+		}
+		if truthy(rec["kind"]) {
+			n["kind"] = rec["kind"]
 		}
 		add(n)
 		softwareNames = append(softwareNames, rec["name"])

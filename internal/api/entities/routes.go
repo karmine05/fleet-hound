@@ -26,6 +26,9 @@ func Register(mux *http.ServeMux, d *app.Deps) {
 	mux.HandleFunc("GET /api/labels/scope-count", func(w http.ResponseWriter, r *http.Request) { getLabelScopeCount(d, w, r) })
 	mux.Handle("GET /api/search", h(func(w http.ResponseWriter, r *http.Request) error { return searchAll(d, w, r) }))
 	mux.HandleFunc("GET /api/search/software", searchSoftware)
+	mux.Handle("GET /api/categories", h(func(w http.ResponseWriter, r *http.Request) error { return getCategories(d, w, r) }))
+	mux.Handle("GET /api/families", h(func(w http.ResponseWriter, r *http.Request) error { return getFamilies(d, w, r) }))
+	mux.Handle("GET /api/vendors", h(func(w http.ResponseWriter, r *http.Request) error { return getVendors(d, w, r) }))
 }
 
 // dbDown is the python `if not driver: return 500` guard. It writes the

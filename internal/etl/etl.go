@@ -480,6 +480,11 @@ func runLocked(ctx context.Context, cfg Config, token string, db *graphdb.DB, re
 	if ingestErr != nil {
 		return fmt.Errorf("ingest hosts: %w", ingestErr)
 	}
+	// Derived layer (Team/Platform/Category/AppFamily/Vendor nodes). Non-fatal:
+	// a failure here must not hold the watermark; the next cycle rebuilds it.
+	if err := in.DeriveTaxonomy(ctx); err != nil {
+		slog.Warn("etl: taxonomy derivation failed, derived layer will rebuild next cycle", "err", err)
+	}
 	result.HostsExtracted = hostsSeen
 
 	// Orphan = label member with no :Host node in the graph.

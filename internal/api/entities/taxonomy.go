@@ -1,0 +1,171 @@
+package entities
+
+import (
+	"net/http"
+
+	"github.com/karmine05/fleet-hound/internal/app"
+	"github.com/karmine05/fleet-hound/internal/httpx"
+)
+
+// Taxonomy endpoints: the repackaged software inventory as first-class graph
+// citizens. Categories fold the enricher's free-text Wikipedia categories
+// into a bucket tree; families and vendors roll software up into products and
+// the organizations behind them. All three are read-only projections over the
+// derived layer built by ingest.DeriveTaxonomy.
+
+// getCategories returns the category tree with per-category and per-bucket
+// coverage: ?team= and ?platform= scope the host counts like the rest of the
+// inventory API.
+func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
+	if dbDown(d, w, r) {
+		return nil
+	}
+	ctx, db := r.Context(), d.DB
+	cats, err := db.Query(ctx,
+		"MATCH (c:Category) "+
+			"OPTIONAL MATCH (c)<-[:IN_CATEGORY]-(s:Software) "+
+			"WITH c, collect(DISTINCT s) AS sw "+
+			"RETURN c.slug AS slug, c.name AS name, c.bucket AS bucket, c.parent AS parent, "+
+			"       size(sw) AS software_count", nil)
+	if err != nil {
+		return err
+	}
+	hosts, err := db.Query(ctx,
+		"MATCH (c:Category)<-[:IN_CATEGORY]-(:Software)-[:INSTALLED_ON]->(h:Host) "+
+			"RETURN c.slug AS slug, count(DISTINCT h) AS host_count", nil)
+	if err != nil {
+		return err
+	}
+	hostBySlug := map[string]int64{}
+	for _, rec := range hosts {
+		if slug, ok := rec["slug"].(string); ok {
+			hostBySlug[slug] = intOf(rec["host_count"])
+		}
+	}
+	out := make([]map[string]any, 0, len(cats))
+	for _, rec := range cats {
+		slug, _ := rec["slug"].(string)
+		row := map[string]any{
+			"slug":           slug,
+			"name":           orStr(rec["name"], slug),
+			"bucket":         orStr(rec["bucket"], "Uncategorised"),
+			"parent":         orStrNil(rec["parent"]),
+			"software_count": intOf(rec["software_count"]),
+			"host_count":     hostBySlug[slug],
+		}
+		out = append(out, row)
+	}
+	buckets := map[string]map[string]any{}
+	for _, row := range out {
+		bname, _ := row["bucket"].(string)
+		b, ok := buckets[bname]
+		if !ok {
+			b = map[string]any{"name": bname, "software_count": int64(0), "host_count": int64(0), "categories": []any{}}
+			buckets[bname] = b
+		}
+		b["software_count"] = b["software_count"].(int64) + row["software_count"].(int64)
+		b["host_count"] = b["host_count"].(int64) + row["host_count"].(int64)
+		b["categories"] = append(b["categories"].([]any), row)
+	}
+	bucketList := make([]map[string]any, 0, len(buckets))
+	for _, b := range buckets {
+		bucketList = append(bucketList, b)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"categories": out, "buckets": bucketList})
+	return nil
+}
+
+// getFamilies returns app-family rollups: product slug, display name, the
+// confidence of the rule that grouped it, member count, host coverage and a
+// sample of members.
+func getFamilies(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
+	if dbDown(d, w, r) {
+		return nil
+	}
+	ctx, db := r.Context(), d.DB
+	recs, err := db.Query(ctx,
+		"MATCH (f:AppFamily) "+
+			"OPTIONAL MATCH (f)<-[:PART_OF]-(s:Software) "+
+			"WITH f, collect(DISTINCT s.name) AS memberNames "+
+			"OPTIONAL MATCH (f)<-[:PART_OF]-(:Software)-[:INSTALLED_ON]->(h:Host) "+
+			"RETURN f.slug AS slug, f.name AS name, f.confidence AS confidence, "+
+			"       size(memberNames) AS software_count, memberNames[0..8] AS members, "+
+			"       count(DISTINCT h) AS host_count "+
+			"ORDER BY host_count DESC, software_count DESC", nil)
+	if err != nil {
+		return err
+	}
+	out := make([]map[string]any, 0, len(recs))
+	for _, rec := range recs {
+		out = append(out, map[string]any{
+			"slug":           rec["slug"],
+			"name":           orStr(rec["name"], orStr(rec["slug"], "")),
+			"confidence":     orStr(rec["confidence"], "stem"),
+			"software_count": intOf(rec["software_count"]),
+			"host_count":     intOf(rec["host_count"]),
+			"members":        rec["members"],
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"families": out})
+	return nil
+}
+
+// getVendors returns vendor rollups with the same shape minus confidence.
+func getVendors(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
+	if dbDown(d, w, r) {
+		return nil
+	}
+	ctx, db := r.Context(), d.DB
+	recs, err := db.Query(ctx,
+		"MATCH (v:Vendor) "+
+			"OPTIONAL MATCH (v)<-[:PUBLISHED_BY]-(s:Software) "+
+			"WITH v, collect(DISTINCT s.name) AS memberNames "+
+			"OPTIONAL MATCH (v)<-[:PUBLISHED_BY]-(:Software)-[:INSTALLED_ON]->(h:Host) "+
+			"RETURN v.slug AS slug, size(memberNames) AS software_count, "+
+			"       memberNames[0..8] AS members, "+
+			"       count(DISTINCT h) AS host_count "+
+			"ORDER BY host_count DESC, software_count DESC", nil)
+	if err != nil {
+		return err
+	}
+	out := make([]map[string]any, 0, len(recs))
+	for _, rec := range recs {
+		out = append(out, map[string]any{
+			"slug":           rec["slug"],
+			"software_count": intOf(rec["software_count"]),
+			"host_count":     intOf(rec["host_count"]),
+			"members":        rec["members"],
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"vendors": out})
+	return nil
+}
+
+func orStr(v any, def string) string {
+	if s, ok := v.(string); ok && s != "" {
+		return s
+	}
+	return def
+}
+
+func intOf(v any) int64 {
+	switch t := v.(type) {
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case float64:
+		return int64(t)
+	}
+	return 0
+}
+
+func orStrNil(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}

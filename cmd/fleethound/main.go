@@ -20,6 +20,7 @@ const usage = `usage: fleethound <command> [flags]
 commands:
   serve        run the web dashboard + background workers
   etl          one ETL pass from Fleet into Memgraph
+  derive       rebuild the derived taxonomy layer from the current graph
   clear-db     wipe Memgraph and local runtime state
   categorize   enrich uncategorized software via Wikipedia
   selfcheck    run the extension-intel self-check
@@ -41,6 +42,8 @@ func main() {
 		code = server.Run(ctx, args)
 	case "etl":
 		code = etl.Main(ctx, args)
+	case "derive":
+		code = etl.DeriveMain(ctx, args)
 	case "clear-db":
 		code = etl.ClearDBMain(ctx, args)
 	case "categorize":

@@ -115,13 +115,14 @@ func ApplyHostFilters(args url.Values, hostVar string, labelOnly bool) (string, 
 	if len(parts) == 0 {
 		return "", params, nil
 	}
-	return " AND " + strings.Join(parts, " AND "), params, nil
+	return strings.Join(parts, " AND "), params, nil
 }
 
 // ApplyLabelFilter replaces apply_label_filter(args, host_var): label-only.
 func ApplyLabelFilter(args url.Values, hostVar string) (string, map[string]any, error) {
 	return ApplyHostFilters(args, hostVar, true)
 }
+
 
 // Composite scoping: a JSON boolean expression (not a string DSL) over
 // team / platform / label leaves. Every leaf value lands in Cypher params.
