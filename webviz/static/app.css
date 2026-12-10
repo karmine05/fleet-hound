@@ -801,6 +801,38 @@ textarea {
     overflow-wrap: anywhere;
 }
 
+/* Resolver-sourced enrichment facts (vendor / license / homepage / source).
+   Additive: only rendered when the node carries these fields. */
+.graph-selection-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-bottom: var(--space-3);
+    font-size: var(--text-xs);
+}
+.graph-selection-fact {
+    display: flex;
+    gap: var(--space-2);
+    align-items: baseline;
+}
+.graph-selection-fact-key {
+    flex: 0 0 auto;
+    min-width: 58px;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-size: 10px;
+}
+.graph-selection-fact-value {
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+.graph-selection-fact-value a {
+    color: var(--accent, var(--text-primary));
+    text-decoration: none;
+}
+.graph-selection-fact-value a:hover { text-decoration: underline; }
+
 .graph-selection-actions {
     display: flex;
     flex-wrap: wrap;

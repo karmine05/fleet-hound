@@ -1083,12 +1083,66 @@ function showGraphSelection(d) {
     document.getElementById('graph-selection-name').textContent = name;
     document.getElementById('graph-selection-type').textContent = typeLabel;
     document.getElementById('graph-selection-details').textContent = d.details || d.description || '—';
+    _renderSelectionFacts(d);
     card.hidden = false;
     card.dataset.nodeId = d.id;
     card.dataset.nodeName = name;
     card.dataset.nodeType = d.type;
     updateGraphSelectionPivots(d);
     _syncPinButton();
+}
+
+// _ENRICH_SOURCE_LABELS maps categorization_source values to display names.
+const _ENRICH_SOURCE_LABELS = {
+    catalog: 'Curated catalog',
+    wikipedia: 'Wikipedia',
+    vscode_marketplace: 'VS Code Marketplace',
+    homebrew_formula: 'Homebrew',
+    homebrew_cask: 'Homebrew Cask',
+};
+
+// _renderSelectionFacts shows resolver-sourced enrichment facts (vendor,
+// license, homepage, provenance) on the selection card. Only rendered for
+// fields the node actually carries, so it stays hidden for un-enriched nodes.
+// Homepage is rendered as a link only when it parses to http/https.
+function _renderSelectionFacts(d) {
+    const el = document.getElementById('graph-selection-facts');
+    if (!el) return;
+    el.textContent = '';
+    const rows = [];
+    if (d.vendor) rows.push(['Vendor', d.vendor, false]);
+    if (d.license) rows.push(['License', d.license, false]);
+    if (d.homepage) {
+        let href = null;
+        try {
+            const u = new URL(d.homepage);
+            if (u.protocol === 'http:' || u.protocol === 'https:') href = u.href;
+        } catch (e) { /* not a URL — show as plain text below */ }
+        rows.push(['Homepage', href || d.homepage, href !== null]);
+    }
+    if (d.categorization_source) {
+        rows.push(['Source', _ENRICH_SOURCE_LABELS[d.categorization_source] || d.categorization_source, false]);
+    }
+    if (!rows.length) { el.hidden = true; return; }
+    el.hidden = false;
+    for (const [label, value, isLink] of rows) {
+        const row = document.createElement('div');
+        row.className = 'graph-selection-fact';
+        const key = document.createElement('span');
+        key.className = 'graph-selection-fact-key';
+        key.textContent = label;
+        const val = document.createElement(isLink ? 'a' : 'span');
+        val.className = 'graph-selection-fact-value';
+        if (isLink) {
+            val.href = value;
+            val.target = '_blank';
+            val.rel = 'noopener noreferrer';
+        }
+        val.textContent = value;
+        row.appendChild(key);
+        row.appendChild(val);
+        el.appendChild(row);
+    }
 }
 
 function clearGraphSelection() {

@@ -108,6 +108,7 @@ func serializeGraphNode(v any) map[string]any {
 		if truthy(props["wikidata_description"]) {
 			node["description"] = props["wikidata_description"]
 		}
+		addSoftwareFacts(node, props)
 		return node
 	}
 	return nil

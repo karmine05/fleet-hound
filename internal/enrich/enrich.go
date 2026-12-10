@@ -62,7 +62,8 @@ const (
                        OR s.last_categorization_attempt_iso < $cutoff_iso)
                 MATCH (s)-[:INSTALLED_ON]->(h:Host)
                 WITH s, COUNT(DISTINCT h) AS host_count
-                RETURN s.name AS name, coalesce(s.sources, []) AS sources, host_count
+                RETURN s.name AS name, coalesce(s.sources, []) AS sources,
+                       host_count
                 ORDER BY coalesce(s.categorization_attempts, 0) ASC, host_count ASC
                 `
 	cypherMarkMiss = `
@@ -70,12 +71,16 @@ const (
                 SET s.last_categorization_attempt_iso = $now_iso,
                     s.categorization_attempts = coalesce(s.categorization_attempts, 0) + 1
                 `
-	cypherWriteCategories = `
+	cypherWriteEnriched = `
                 MATCH (s:Software {name: $name})
                 SET s.category = $category,
                     s.wikidata_description = $desc,
                     s.last_categorized = datetime(),
-                    s.enrich_gate_passed = true
+                    s.enrich_gate_passed = true,
+                    s.categorization_source = $source,
+                    s.vendor = coalesce($vendor, s.vendor),
+                    s.license = coalesce($license, s.license),
+                    s.homepage = coalesce($homepage, s.homepage)
                 `
 	cypherQueueTotals = `
                 MATCH (s:Software)
@@ -126,7 +131,7 @@ func nonNil(c []string) []string {
 // the cooldown window: the normal 7-day failure cooldown, or the short
 // forceRecheckWindow for a manual "Run now" pass (force also lets older
 // misses back into the pool). Never-attempted items lead.
-func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int, cutoff string, force bool) []string {
+func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int, cutoff string, force bool) []item {
 	rows, err := db.Query(ctx, cypherPickUncategorized, map[string]any{
 		"eligible": catalog.ShadowITSourceList(),
 		// Misses are stamped with an attempt time; without this cooldown the
@@ -142,10 +147,10 @@ func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int, cutof
 		}
 		return nil
 	}
-	var names []string
+	var items []item
 	seen := map[string]bool{}
 	for _, r := range rows {
-		if len(names) >= batchSize {
+		if len(items) >= batchSize {
 			break
 		}
 		name, ok := r["name"].(string)
@@ -153,12 +158,13 @@ func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int, cutof
 			continue
 		}
 		seen[name] = true
-		if catalog.IsSystemPackage(name, nil, catalog.SourcesFrom(r["sources"])) {
+		srcs := catalog.SourcesFrom(r["sources"])
+		if catalog.IsSystemPackage(name, nil, srcs) {
 			continue
 		}
-		names = append(names, name)
+		items = append(items, item{name: name, sources: srcs})
 	}
-	return names
+	return items
 }
 
 func markMiss(ctx context.Context, db *graphdb.DB, name string) {
@@ -167,19 +173,39 @@ func markMiss(ctx context.Context, db *graphdb.DB, name string) {
 	}
 }
 
-func writeCategories(ctx context.Context, db *graphdb.DB, name string, cats []string, desc string) bool {
-	_, err := db.Exec(ctx, cypherWriteCategories, map[string]any{
+func writeEnriched(ctx context.Context, db *graphdb.DB, name string, cats []string, desc string, meta enrichMeta) bool {
+	_, err := db.Exec(ctx, cypherWriteEnriched, map[string]any{
 		"name": name, "category": nonNil(cats), "desc": nilIfEmpty(desc),
+		"source":   meta.source,
+		"vendor":   nilIfEmpty(meta.vendor),
+		"license":  nilIfEmpty(meta.license),
+		"homepage": nilIfEmpty(meta.homepage),
 	})
 	if err != nil {
 		if graphdb.IsRetryable(err) {
-			slog.Warn("enricher: write_categories transient error", "name", name, "err", err)
+			slog.Warn("enricher: write enriched transient error", "name", name, "err", err)
 		} else {
-			slog.Error("enricher: write_categories failed", "name", name, "err", err)
+			slog.Error("enricher: write enriched failed", "name", name, "err", err)
 		}
 		return false
 	}
 	return true
+}
+
+// lookupItem is the full chain: curated catalog → source-keyed resolvers →
+// Wikipedia REST. Resolvers precede Wikipedia because they match on a precise
+// key (publisher.name, formula token) and mis-resolve far less often than
+// Wikipedia title heuristics; a resolver miss falls through, preserving
+// today's behaviour.
+func lookupItem(ctx context.Context, it item, client *http.Client) (result, []string, string, enrichMeta) {
+	if cats, desc, ok := catalog.Lookup(it.name); ok {
+		return resultHit, cats, desc, enrichMeta{source: "catalog"}
+	}
+	if r, ok := resolveBySource(ctx, it, client); ok {
+		return resultHit, r.cats, r.desc, r.meta
+	}
+	res, cats, desc := wikiSummary(ctx, it.name, client)
+	return res, cats, desc, enrichMeta{source: "wikipedia"}
 }
 
 // statusFile is the on-disk shape; field order matches the python dict.
@@ -240,40 +266,43 @@ type hit struct {
 	name string
 	cats []string
 	desc string
+	meta enrichMeta
 	miss bool // python (name, None, None)
 }
 
-// fetchBatch is _fetch_batch: resolves names with bounded parallelism, each
+// fetchBatch is _fetch_batch: resolves items with bounded parallelism, each
 // lookup followed by a 0.2s per-goroutine pause toward the Wikipedia API.
 // Transient failures are dropped (retried next tick without a cooldown).
-func fetchBatch(ctx context.Context, client *http.Client, names []string, parallelism int) []hit {
+func fetchBatch(ctx context.Context, client *http.Client, items []item, parallelism int) []hit {
 	sem := make(chan struct{}, max(1, parallelism))
-	out := make(chan hit, len(names))
+	out := make(chan hit, len(items))
 	var wg sync.WaitGroup
-	for _, n := range names {
+	for _, it := range items {
 		if ctx.Err() != nil {
 			break
 		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(name string) {
+		go func(it item) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			defer func() {
 				if r := recover(); r != nil {
-					slog.Warn("enricher: lookup error", "name", name, "err", r)
+					slog.Warn("enricher: lookup error", "name", it.name, "err", r)
 				}
 			}()
-			res, cats, desc := getSoftwareInfo(ctx, name, client)
+			res, cats, desc, meta := lookupItem(ctx, it, client)
 			sleepCtx(ctx, 200*time.Millisecond)
-			if res == resultHit && (len(cats) > 0 || desc != "") {
-				out <- hit{name: name, cats: cats, desc: desc}
+			hasData := len(cats) > 0 || desc != "" ||
+				meta.vendor != "" || meta.license != "" || meta.homepage != ""
+			if res == resultHit && hasData {
+				out <- hit{name: it.name, cats: cats, desc: desc, meta: meta}
 				return
 			}
-			if res == resultHit || res == resultMiss { // HIT with no data counts as a miss
-				out <- hit{name: name, miss: true}
+			if res == resultHit || res == resultMiss { // HIT with nothing to write counts as a miss
+				out <- hit{name: it.name, miss: true}
 			}
-		}(n)
+		}(it)
 	}
 	wg.Wait()
 	close(out)
@@ -287,7 +316,7 @@ func fetchBatch(ctx context.Context, client *http.Client, names []string, parall
 // processItems resolves one batch and writes results. Returns counts plus how
 // many names came back: picked-returned are transient failures (retried on a
 // later tick without a cooldown stamp).
-func processItems(ctx context.Context, db *graphdb.DB, client *http.Client, o Options, items []string) (enriched, misses, returned int) {
+func processItems(ctx context.Context, db *graphdb.DB, client *http.Client, o Options, items []item) (enriched, misses, returned int) {
 	hits := fetchBatch(ctx, client, items, o.Parallelism)
 	for _, h := range hits {
 		if ctx.Err() != nil {
@@ -298,7 +327,7 @@ func processItems(ctx context.Context, db *graphdb.DB, client *http.Client, o Op
 			misses++
 			continue
 		}
-		if writeCategories(ctx, db, h.name, h.cats, h.desc) {
+		if writeEnriched(ctx, db, h.name, h.cats, h.desc, h.meta) {
 			enriched++
 		}
 	}

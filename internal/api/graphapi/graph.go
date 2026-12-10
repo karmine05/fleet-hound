@@ -302,6 +302,8 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 		"RETURN s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, "+
 		"        s.category AS category, s.kind AS kind, c.bucket AS bucket, "+
 		"        s.wikidata_description AS description, "+
+		"        s.vendor AS vendor, s.license AS license, s.homepage AS homepage, "+
+		"        s.categorization_source AS categorization_source, "+
 		"        host_count", params)
 	if err != nil {
 		return err
@@ -327,6 +329,7 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 		if truthy(rec["bucket"]) {
 			n["bucket"] = rec["bucket"]
 		}
+		addSoftwareFacts(n, rec)
 		add(n)
 		softwareNames = append(softwareNames, rec["name"])
 	}
@@ -447,7 +450,9 @@ func (h *handlers) softwareHosts(w http.ResponseWriter, r *http.Request) error {
 	sw, err := db.Single(ctx, "MATCH (s:Software {name: $name}) "+
 		"RETURN s.name AS name, "+
 		"       coalesce(s.display_name, s.name) AS display_name, "+
-		"       s.last_version AS last_version", p)
+		"       s.last_version AS last_version, "+
+		"       s.vendor AS vendor, s.license AS license, s.homepage AS homepage, "+
+		"       s.categorization_source AS categorization_source", p)
 	if err != nil {
 		return err
 	}
@@ -466,6 +471,7 @@ func (h *handlers) softwareHosts(w http.ResponseWriter, r *http.Request) error {
 		"type":         "software",
 		"details":      "Latest: " + orStr(sw["last_version"], "unknown"),
 	})
+	addSoftwareFacts(nodes[len(nodes)-1], sw)
 	nodeIDs[softwareID] = struct{}{}
 
 	hostRecs, err := db.Query(ctx, `
@@ -647,7 +653,9 @@ func (h *handlers) hostSoftware(w http.ResponseWriter, r *http.Request) error {
             MATCH (s:Software)-[:INSTALLED_ON]->(h:Host {fleet_host_id: $fleet_host_id})
             RETURN s.name AS name,
                    coalesce(s.display_name, s.name) AS display_name,
-                   s.last_version AS last_version
+                   s.last_version AS last_version,
+                   s.vendor AS vendor, s.license AS license, s.homepage AS homepage,
+                   s.categorization_source AS categorization_source
             ORDER BY coalesce(s.display_name, s.name)
         `, p)
 	if err != nil {
@@ -662,6 +670,7 @@ func (h *handlers) hostSoftware(w http.ResponseWriter, r *http.Request) error {
 			"type":         "software",
 			"details":      "Latest: " + orStr(rec["last_version"], "unknown"),
 		})
+		addSoftwareFacts(nodes[len(nodes)-1], rec)
 		nodeIDs[id] = struct{}{}
 	}
 

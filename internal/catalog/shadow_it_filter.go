@@ -352,12 +352,100 @@ func pyIsSpace(r rune) bool { return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x
 // pyStrip is python str.strip().
 func pyStrip(s string) string { return strings.TrimFunc(s, pyIsSpace) }
 
+// macOSSystemNames are Apple-shipped panes, utilities and services seen in
+// the fleet's `apps` bucket (docs/enrichment-backchannels.md §6.1). Exact,
+// case-insensitive matches only — anything fuzzy stays in the candidate pool.
+var macOSSystemNames = set(
+	"about this mac", "accessibility", "accessibility reader", "accessibility services",
+	"accessibility tutorial", "add printer", "addressbookmanager", "addressbooksourcesync",
+	"addressbooksync", "addressbookurlforwarder", "airdrop", "airplay screen mirroring",
+	"airport utility", "apple diagnostics", "applescript utility", "applespell",
+	"audio midi setup", "automator", "batteries", "bluetooth file exchange",
+	"calculator", "calendar", "chess", "contacts", "console", "dictionary",
+	"display calibrator", "disk image mounter", "dvd player", "finder", "font book",
+	"home", "image capture", "keychain access", "maps", "mission control",
+	"migration assistant", "mrt", "news", "notes", "photo booth", "picture in picture",
+	"preview", "print center", "reminders", "safari", "shortcuts", "spotlight",
+	"stickies", "stocks", "system information", "system preferences", "system settings",
+	"terminal", "time machine", "tips", "tv", "voiceover", "weather",
+)
+
+// macOSServiceSuffixRE matches lowercase-concatenated Apple/vendor service
+// identifiers ("addressbookmanager" is exact-listed; "abassistantservice",
+// "notificationcenterui" end in a plumbing token). Only ever applied to names
+// with no spaces on the `apps` source. Deliberately excludes the short `d`
+// and `im` tokens: they false-positive on real apps (1Password, Discord),
+// and a missed daemon is a harmless false-negative while a hidden real app
+// is not.
+var macOSServiceSuffixRE = pyRegexp("(?i)", `^(?:[a-z0-9]+)(?:agent|service|daemon|helper|uiserver|uianchor|sync)$`)
+
+// windowsSystemNameRE is the anchored family list from §6.2: store package
+// names, WSL/Xbox/Media, VM guest tools, CUDA, Office click-to-run plumbing,
+// SDK installers. Real products (putty.exe, obsidian.exe) never match.
+var windowsSystemNameRE = pyRegexp("(?i)", `^(`+
+	`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`+
+	`|microsoft\.|microsoftwindows\.|windows\.`+
+	`|windowsappruntime|winappruntime|windows app runtime|universal crt|vc_redist|vcpp_crt`+
+	`|wsl(g|host|relay|settings)?|windows subsystem for linux`+
+	`|xbox|game bar|xgame|wmp`+
+	`|sense[a-z]+\.exe`+
+	`|virtio(fs)?|qemu(-ga)?|vdagent|vdservice|netkvm|balloon|spice agent`+
+	`|cufft|curand|cuobjdump|cuxxfilt|compute sanitizer|cuda|nvidia|nvcc`+
+	`|nv[a-z0-9]+.*(runtime|development|installer)`+
+	`|update for|security update for|definition update for|outils de|proofing`+
+	`|office click-to-run|office 16 click|officeclicktorun`+
+	`|microsoft visual studio installer|visual studio setup|setup configuration|setup wmi`+
+	`|vs jit debugger|vs script debugging|windows software development kit|windows sdk`+
+	`|windows (feature experience|web experience|driver package|package manager|app runtime)`+
+	`|application compatibility|compatibility fix|compatibility enhanc`+
+	`)([-. ].*)?$`)
+
+// windowsSystemMarkerRE catches plumbing markers that appear mid-name
+// (Office 2013 sidecars, MUI satellites, KB updates, service packs).
+var windowsSystemMarkerRE = pyRegexp("(?i)", `(\b2013\b|\bmui\b|service pack|\bkb[0-9]{6,}\b)`)
+
+// isOSPlumbingName is the conservative junk separation from §6: Apple-shipped
+// panes/services on the `apps` source, Windows plumbing families on
+// `programs`. Gated by source so a real app on another feed is never hidden;
+// the known long tail stays in the candidate pool on purpose.
+func isOSPlumbingName(nm string, sources []string) bool {
+	sset := normSources(sources)
+	hasApp, hasPrograms := false, false
+	for s := range sset {
+		hasApp = hasApp || s == "apps"
+		hasPrograms = hasPrograms || s == "programs"
+	}
+	if hasApp {
+		_, exact := macOSSystemNames[nm]
+		if exact || strings.HasPrefix(nm, "com.apple.") {
+			return true
+		}
+		if !strings.Contains(nm, " ") && macOSServiceSuffixRE.MatchString(nm) {
+			return true
+		}
+	}
+	if hasPrograms {
+		return windowsSystemNameRE.MatchString(nm) || windowsSystemMarkerRE.MatchString(nm)
+	}
+	return false
+}
+
+// IsMacOSSystemName reports whether name is an Apple-shipped pane/utility
+// (exact, case-insensitive). The Homebrew Cask resolver reuses it as a
+// blocklist so generic words never match a third-party cask.
+func IsMacOSSystemName(name string) bool {
+	nm := pyStrip(strings.ToLower(name))
+	_, exact := macOSSystemNames[nm]
+	return exact || strings.HasPrefix(nm, "com.apple.")
+}
+
 // IsSystemPackage replaces is_system_package(name, db_categories, sources):
 // true when the software is OS plumbing, a dev-language transitive dep, a
 // Linux-package-only install (unless SHADOW_IT_INCLUDE_LINUX_PACKAGES), a
 // junk name with no letter/digit, a non-user-facing bundle, or carries a
 // system Wikidata category. Extension-only sources never suppress on their
-// own.
+// own. Since the back-channel wave it also separates Apple/Windows OS
+// plumbing (isOSPlumbingName) so junk never reaches the Shadow IT pool.
 func IsSystemPackage(name string, dbCategories []string, sources []string) bool {
 	if name == "" {
 		return false
@@ -387,6 +475,9 @@ func IsSystemPackage(name string, dbCategories []string, sources []string) bool 
 				return true
 			}
 		}
+	}
+	if isOSPlumbingName(nm, sources) {
+		return true
 	}
 	return false
 }

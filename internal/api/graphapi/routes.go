@@ -120,6 +120,24 @@ func orVal(v, def any) any {
 	return def
 }
 
+// addSoftwareFacts copies resolver-sourced enrichment fields onto a software
+// node map when present. These are display-only (the confidence gate decides
+// whether they seed categories), so they are additive and never required.
+func addSoftwareFacts(n map[string]any, rec map[string]any) {
+	if truthy(rec["vendor"]) {
+		n["vendor"] = rec["vendor"]
+	}
+	if truthy(rec["license"]) {
+		n["license"] = rec["license"]
+	}
+	if truthy(rec["homepage"]) {
+		n["homepage"] = rec["homepage"]
+	}
+	if truthy(rec["categorization_source"]) {
+		n["categorization_source"] = rec["categorization_source"]
+	}
+}
+
 func hostDetails(rec map[string]any) string {
 	return orStr(rec["os_version"], "") + " (" + orStr(rec["platform"], "") + ")"
 }

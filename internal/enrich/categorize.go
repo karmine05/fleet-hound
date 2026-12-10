@@ -39,26 +39,6 @@ const (
                         RETURN name, sources, db_categories, host_count
                         ORDER BY host_count ASC
                         `
-	cypherCatalogHit = `
-                            MATCH (s:Software {name: $name})
-                            SET s.category = $category,
-                                s.wikidata_description = $desc,
-                                s.last_categorized = datetime(),
-                                s.enrich_gate_passed = true,
-                                s.last_categorization_attempt_iso = $now_iso,
-                                s.categorization_attempts = coalesce(s.categorization_attempts, 0) + 1,
-                                s.categorization_source = 'catalog'
-                        `
-	cypherWikiHit = `
-                            MATCH (s:Software {name: $name})
-                            SET s.category = $category,
-                                s.wikidata_description = $desc,
-                                s.last_categorized = datetime(),
-                                s.enrich_gate_passed = true,
-                                s.last_categorization_attempt_iso = $now_iso,
-                                s.categorization_attempts = coalesce(s.categorization_attempts, 0) + 1,
-                                s.categorization_source = 'wikipedia'
-                        `
 	cypherMiss = `
                             MATCH (s:Software {name: $name})
                             SET s.last_categorization_attempt_iso = $now_iso,
@@ -148,7 +128,7 @@ type candidate struct {
 // selectCandidates is run_categorization's per-platform Shadow IT outlier
 // scoping: per-platform host-count threshold, Shadow IT source filter,
 // failure cooldown, then IsSystemPackage, rarest first, capped at limit.
-func selectCandidates(ctx context.Context, db *graphdb.DB, limit int) ([]string, error) {
+func selectCandidates(ctx context.Context, db *graphdb.DB, limit int) ([]item, error) {
 	pct := catalog.GetOutlierPct()
 	thresholds, err := catalog.ComputePerPlatformThresholds(ctx, db, pct)
 	if err != nil {
@@ -205,14 +185,14 @@ func selectCandidates(ctx context.Context, db *graphdb.DB, limit int) ([]string,
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool { return order[i].hostCnt < order[j].hostCnt })
-	var list []string
+	var list []item
 	skipped := 0
 	for _, c := range order {
 		if catalog.IsSystemPackage(c.name, c.dbCats, c.sources) {
 			skipped++
 			continue
 		}
-		list = append(list, c.name)
+		list = append(list, item{name: c.name, sources: c.sources})
 		if limit != 0 && len(list) >= limit {
 			break
 		}
@@ -241,14 +221,16 @@ func RunCategorization(ctx context.Context, memgraphURI string, limit int, targe
 		return nil
 	}
 
-	var list []string
+	var list []item
 	if len(targetNames) > 0 {
 		preview := strings.Join(targetNames[:min(5, len(targetNames))], ", ")
 		if len(targetNames) > 5 {
 			preview += "..."
 		}
 		slog.Info("fetching specific software items=" + preview)
-		list = targetNames
+		for _, n := range targetNames {
+			list = append(list, item{name: n})
+		}
 	} else {
 		var err error
 		if list, err = selectCandidates(ctx, db, limit); err != nil {
@@ -263,55 +245,41 @@ func RunCategorization(ctx context.Context, memgraphURI string, limit int, targe
 }
 
 // enrichNames is run_categorization's sequential processing loop.
-func enrichNames(ctx context.Context, db *graphdb.DB, client *http.Client, list []string) error {
+func enrichNames(ctx context.Context, db *graphdb.DB, client *http.Client, list []item) error {
 	total := len(list)
 	slog.Info(fmt.Sprintf("processing items=%d catalog_size=%d (unknowns fall through to wikipedia REST)",
 		total, catalog.CatalogSize()))
-	var processed, updated, cachedMisses, transientSkips, catalogHits, consecutiveFailures int
+	var processed, updated, cachedMisses, transientSkips, resolverHits, consecutiveFailures int
 	logEvery := max(1, total/10)
 	slog.Info(fmt.Sprintf("enrichment starting total=%d", total))
-	for _, name := range list {
+	for _, it := range list {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("categorize cancelled: %w", err)
 		}
-		// Catalog hit: local, no network, no pacing.
-		if cats, desc, ok := catalog.Lookup(name); ok {
-			success, err := runWithRetry(ctx, db, cypherCatalogHit, map[string]any{
-				"name": name, "category": nonNil(cats), "desc": nilIfEmpty(desc), "now_iso": nowISO(),
-			})
-			if err != nil {
-				return err
-			}
-			if success {
-				updated++
-				catalogHits++
-			}
-			consecutiveFailures = 0
-			processed++
-			if processed%logEvery == 0 || processed == total {
-				slog.Info(fmt.Sprintf("enriching progress=%d/%d updated=%d catalog=%d",
-					processed, total, updated, catalogHits))
-			}
-			continue
-		}
-
-		res, cats, desc := getSoftwareInfo(ctx, name, client)
+		res, cats, desc, meta := lookupItem(ctx, it, client)
 		now := nowISO()
 		switch res {
 		case resultHit:
-			success, err := runWithRetry(ctx, db, cypherWikiHit, map[string]any{
-				"name": name, "category": nonNil(cats), "desc": nilIfEmpty(desc), "now_iso": now,
+			success, err := runWithRetry(ctx, db, cypherWriteEnriched, map[string]any{
+				"name": it.name, "category": nonNil(cats), "desc": nilIfEmpty(desc),
+				"source":   meta.source,
+				"vendor":   nilIfEmpty(meta.vendor),
+				"license":  nilIfEmpty(meta.license),
+				"homepage": nilIfEmpty(meta.homepage),
 			})
 			if err != nil {
 				return err
 			}
 			if success {
 				updated++
+				if meta.source != "catalog" && meta.source != "wikipedia" {
+					resolverHits++
+				}
 			}
 			consecutiveFailures = 0
 		case resultMiss:
 			// Stamp the attempt so the failure cooldown skips this name.
-			if _, err := runWithRetry(ctx, db, cypherMiss, map[string]any{"name": name, "now_iso": now}); err != nil {
+			if _, err := runWithRetry(ctx, db, cypherMiss, map[string]any{"name": it.name, "now_iso": now}); err != nil {
 				return err
 			}
 			cachedMisses++
@@ -322,8 +290,8 @@ func enrichNames(ctx context.Context, db *graphdb.DB, client *http.Client, list 
 		}
 		processed++
 		if processed%logEvery == 0 || processed == total {
-			slog.Info(fmt.Sprintf("enriching progress=%d/%d hits=%d miss_cached=%d transient=%d",
-				processed, total, updated, cachedMisses, transientSkips))
+			slog.Info(fmt.Sprintf("enriching progress=%d/%d updated=%d resolvers=%d",
+				processed, total, updated, resolverHits))
 		}
 		pause := 200 * time.Millisecond
 		if consecutiveFailures >= adaptiveBackoffTrigger {
@@ -331,8 +299,8 @@ func enrichNames(ctx context.Context, db *graphdb.DB, client *http.Client, list 
 		}
 		sleepCtx(ctx, pause)
 	}
-	slog.Info(fmt.Sprintf("enrichment finished hits=%d catalog=%d wikipedia=%d miss_cached=%d cooldown_days=%d transient=%d",
-		updated, catalogHits, updated-catalogHits, cachedMisses, FailureCooldownDays(), transientSkips))
+	slog.Info(fmt.Sprintf("enrichment finished hits=%d resolvers=%d miss_cached=%d cooldown_days=%d transient=%d",
+		updated, resolverHits, cachedMisses, FailureCooldownDays(), transientSkips))
 	return nil
 }
 

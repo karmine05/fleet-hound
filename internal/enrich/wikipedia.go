@@ -15,8 +15,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/karmine05/fleet-hound/internal/catalog"
 )
 
 // UserAgent is categorize_software.USER_AGENT.
@@ -237,14 +235,10 @@ func newHTTPClient() *http.Client { return &http.Client{Timeout: 10 * time.Secon
 // wikiURL is overridable by tests only.
 var wikiURL = WikipediaRESTURL
 
-// getSoftwareInfo is get_software_info: catalog -> Wikipedia REST. On hit
-// returns (categories, description); description "" stands for python None.
-func getSoftwareInfo(ctx context.Context, name string, client *http.Client) (result, []string, string) {
-	// Stage 1: local catalog.
-	if cats, desc, ok := catalog.Lookup(name); ok {
-		return resultHit, cats, desc
-	}
-	// Stage 2: Wikipedia REST API.
+// wikiSummary is get_software_info's Wikipedia stage: REST summary gated by
+// softwareHintRE. The catalog stage now lives in lookupItem (enrich.go), which
+// sits in front of the source-keyed resolvers and this function.
+func wikiSummary(ctx context.Context, name string, client *http.Client) (result, []string, string) {
 	u := fmt.Sprintf(wikiURL, quoteTitle(pyStrip(name)))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
