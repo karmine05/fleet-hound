@@ -241,7 +241,8 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 			q.scope(platformFilter, teamFilter, labelFrag, labelParams)
 			q.sb.WriteString(`
                     WITH s, COUNT(DISTINCT h) as host_count
-                    RETURN s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, s.category AS category, s.wikidata_description AS description, host_count
+                    RETURN s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, s.category AS category, s.wikidata_description AS description,
+                           s.vendor AS vendor, s.license AS license, s.homepage AS homepage, s.categorization_source AS categorization_source, host_count
                     ORDER BY host_count DESC, name
                 `)
 			fmt.Fprintf(&q.sb, " LIMIT %d", cypherLimit)
@@ -249,10 +250,11 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 			q.sb.WriteString("\n                    MATCH (s:Software)-[:INSTALLED_ON]->(h:Host)\n                    WHERE 1=1\n                ")
 			q.scope(platformFilter, teamFilter, labelFrag, labelParams)
 			fmt.Fprintf(&q.sb, `
-                    WITH s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, s.category AS category, s.wikidata_description AS description, COUNT(DISTINCT h) AS host_count
+                    WITH s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, s.category AS category, s.wikidata_description AS description,
+                         s.vendor AS vendor, s.license AS license, s.homepage AS homepage, s.categorization_source AS categorization_source, COUNT(DISTINCT h) AS host_count
                     ORDER BY host_count DESC
                     LIMIT %d
-                    RETURN name, display_name, last_version, category, description, host_count
+                    RETURN name, display_name, last_version, category, description, vendor, license, homepage, categorization_source, host_count
                 `, cypherLimit)
 		}
 		rows, err := run(q)
@@ -279,6 +281,12 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 				"details": fmt.Sprintf("Latest: %s (on %s hosts)",
 					hostfilter.PyStr(or(rec["last_version"], "unknown")), hostfilter.PyStr(rec["host_count"])),
 			})
+			// Resolver-sourced enrichment facts (display-only, additive).
+			for _, k := range []string{"vendor", "license", "homepage", "categorization_source"} {
+				if truthy(rec[k]) {
+					nodes[len(nodes)-1][k] = rec[k]
+				}
+			}
 			nodeIDs[id] = struct{}{}
 			softwareIDs = append(softwareIDs, id)
 			softwareCount++
