@@ -115,7 +115,11 @@ func ApplyHostFilters(args url.Values, hostVar string, labelOnly bool) (string, 
 	if len(parts) == 0 {
 		return "", params, nil
 	}
-	return strings.Join(parts, " AND "), params, nil
+	// Every caller splices this frag straight after a WHERE clause
+	// ("...EXISTS(...))" + frag, "WHERE 1=1" + frag, ...), so the leading
+	// " AND " is part of the contract. Dropping it once produced malformed
+	// Cypher that Memgraph reported as a confusing EXISTS parse error.
+	return " AND " + strings.Join(parts, " AND "), params, nil
 }
 
 // ApplyLabelFilter replaces apply_label_filter(args, host_var): label-only.
