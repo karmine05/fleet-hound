@@ -1267,6 +1267,36 @@ function _neighborBreakdown(d) {
         .join(', ');
 }
 
+// _neighborFieldTop counts one field across the neighbours of a given type
+// in the current payload and returns the top values as "value (n), …"
+// (limit + "+N more"). Powers the B6 neighbour summary: for software and
+// users, whose neighbours are hosts, it answers "which teams run this" and
+// "on which platforms". Returns '' when no neighbour carries the field.
+function _neighborFieldTop(d, neighborType, field, limit) {
+    if (!currentData || !currentData.links || !d) return '';
+    const nodeById = new Map((currentData.nodes || []).map((n) => [n.id, n]));
+    const seen = new Set();
+    const counts = new Map();
+    for (const l of currentData.links) {
+        const s = typeof l.source === 'object' ? l.source.id : l.source;
+        const t = typeof l.target === 'object' ? l.target.id : l.target;
+        let other = null;
+        if (s === d.id) other = t;
+        else if (t === d.id) other = s;
+        if (other == null || seen.has(other)) continue;
+        const n = nodeById.get(other);
+        if (!n || n.type !== neighborType) continue;
+        seen.add(other);
+        const v = n[field];
+        if (!v) continue;
+        counts.set(v, (counts.get(v) || 0) + 1);
+    }
+    if (!counts.size) return '';
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit || 3);
+    const rest = counts.size - top.length;
+    return top.map(([v, n]) => `${v} (${n})`).join(', ') + (rest > 0 ? ` +${rest} more` : '');
+}
+
 // _renderSelectionFacts shows local context (Shadow-IT flag, team, connection
 // count) plus resolver-sourced enrichment facts (vendor, license, homepage,
 // provenance) on the selection card. Rows render only for fields the node
@@ -1291,6 +1321,16 @@ function _renderSelectionFacts(d) {
     if (deg > 0) {
         const breakdown = _neighborBreakdown(d);
         rows.push(['Connections', breakdown ? `${deg} · ${breakdown}` : String(deg), false]);
+    }
+    // B6 neighbour summary: software and users connect to hosts, so their
+    // neighbours answer "which teams run this" / "on which platforms". Hosts'
+    // neighbours are software, which carries no category data yet, so they
+    // keep the Connections breakdown as their summary.
+    if (d.type === 'software' || d.type === 'user') {
+        const teams = _neighborFieldTop(d, 'host', 'team_name', 3);
+        if (teams) rows.push(['Top teams', teams, false]);
+        const plats = _neighborFieldTop(d, 'host', 'platform', 3);
+        if (plats) rows.push(['Top platforms', plats, false]);
     }
     // Enrichment facts (resolver-sourced).
     if (d.vendor) rows.push(['Vendor', d.vendor, false]);
