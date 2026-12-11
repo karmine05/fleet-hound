@@ -842,6 +842,16 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
         .alphaDecay(0.035)
         .velocityDecay(0.65);
 
+    // Ego-radial layout (B5): optional alternative to the force gravity well.
+    // The force path above is byte-identical when the mode is 'force'.
+    if (_graphLayoutMode === 'radial') {
+        _applyRadialLayout(simulation, nodesToRender, data.links, degree, width, height);
+    } else if (_graphPinnedSeed) {
+        _graphPinnedSeed.fx = null;
+        _graphPinnedSeed.fy = null;
+        _graphPinnedSeed = null;
+    }
+
     // A 204-node cloud can extend past the SVG box, and a phone-sized
     // viewport reshapes it after the fact. Once a fresh layout settles,
     // zoom to its actual bounds; re-entering the tab doesn't refit, so
@@ -6877,6 +6887,7 @@ document.addEventListener('DOMContentLoaded', function () {
     _wireExtensionsUI();
     _wireSoftwareUniverseUI();
     _initGraphColorMode();
+    _initGraphLayoutMode();
     _initHideBuiltinToggle();
     renderPinTray();
     _renderGraphTrail();
@@ -7685,6 +7696,63 @@ const _GRAPH_COLOR_MODES = ['type', 'bucket', 'team', 'vendor', 'risk'];
 let _graphColorMode = _GRAPH_COLOR_MODES.includes(HOUND.store.get('hound.graphColorMode', 'type'))
     ? HOUND.store.get('hound.graphColorMode', 'type') : 'type';
 
+// Layout modes (B5): force (the default gravity well) or ego-radial — the
+// busiest node pinned to the canvas centre with concentric rings by BFS hop.
+const _GRAPH_LAYOUT_MODES = ['force', 'radial'];
+let _graphLayoutMode = _GRAPH_LAYOUT_MODES.includes(HOUND.store.get('hound.graphLayoutMode', 'force'))
+    ? HOUND.store.get('hound.graphLayoutMode', 'force') : 'force';
+let _graphPinnedSeed = null; // node pinned to the centre while in radial mode
+
+// _bfsHops returns a Map of node-id -> hop distance from seedId over links.
+function _bfsHops(seedId, links) {
+    const adj = new Map();
+    links.forEach((l) => {
+        const s = typeof l.source === 'object' ? l.source.id : l.source;
+        const t = typeof l.target === 'object' ? l.target.id : l.target;
+        if (!adj.has(s)) adj.set(s, []);
+        if (!adj.has(t)) adj.set(t, []);
+        adj.get(s).push(t);
+        adj.get(t).push(s);
+    });
+    const hops = new Map([[seedId, 0]]);
+    const queue = [seedId];
+    while (queue.length) {
+        const cur = queue.shift();
+        for (const nxt of (adj.get(cur) || [])) {
+            if (!hops.has(nxt)) { hops.set(nxt, hops.get(cur) + 1); queue.push(nxt); }
+        }
+    }
+    return hops;
+}
+
+// _applyRadialLayout re-points the running simulation at an ego-radial
+// geometry: the busiest node (the ego centre / hub) is pinned to the canvas
+// middle and every other node is pulled onto a ring by its hop distance.
+// Mutates the existing forces (no re-init); presentation only — the payload
+// and the force-mode path are untouched.
+function _applyRadialLayout(sim, nodes, links, degree, width, height) {
+    if (_graphPinnedSeed) { _graphPinnedSeed.fx = null; _graphPinnedSeed.fy = null; _graphPinnedSeed = null; }
+    if (!nodes.length) return;
+    let seed = nodes[0];
+    for (const n of nodes) {
+        if ((degree.get(n.id) || 0) > (degree.get(seed.id) || 0)) seed = n;
+    }
+    const hops = _bfsHops(seed.id, links);
+    const maxHop = Math.max(1, ...hops.values());
+    const usable = Math.max(120, Math.min(width, height) / 2 - 50);
+    const ringGap = usable / (maxHop + 1);
+    seed.fx = width / 2;
+    seed.fy = height / 2;
+    _graphPinnedSeed = seed;
+    sim.force("center", null);
+    sim.force("link").strength(0.03).distance(60);
+    sim.force("charge").strength(-90).distanceMax(350);
+    sim.force("radial", d3.forceRadial((d) => {
+        const h = hops.get(d.id);
+        return (h == null ? maxHop + 1 : h) * ringGap;
+    }).x(width / 2).y(height / 2).strength(0.92));
+}
+
 // Built-in/service accounts (root, Guest, Administrator, ...) are fleet-hygiene
 // noise in exploratory views; hidden by default, surfaced as Shadow IT
 // "Default Accounts" detections instead. The canonical list ships with every
@@ -7897,6 +7965,20 @@ function _initGraphColorMode() {
                 ? `Coloring software by Shadow-IT risk — ${n} flagged in view`
                 : 'Coloring software by Shadow-IT risk — loading flags…');
         }
+        if (currentData && currentData.nodes) renderGraph(currentData);
+    });
+}
+
+function _initGraphLayoutMode() {
+    const sel = document.getElementById('graph-layout-mode');
+    if (!sel) return;
+    sel.value = _graphLayoutMode;
+    sel.addEventListener('change', () => {
+        _graphLayoutMode = _GRAPH_LAYOUT_MODES.includes(sel.value) ? sel.value : 'force';
+        HOUND.store.set('hound.graphLayoutMode', _graphLayoutMode);
+        showStatus(_graphLayoutMode === 'radial'
+            ? 'Radial layout — busiest node centred, rings by hop'
+            : 'Force layout');
         if (currentData && currentData.nodes) renderGraph(currentData);
     });
 }
