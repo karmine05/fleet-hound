@@ -4060,6 +4060,113 @@ html.theme-fade .modal-panel {
     stroke-dasharray: 3 2;
 }
 
+/* Pin-tray actions: hops selector + "Find relationships" button. */
+.graph-pin-tray-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-left: var(--space-2);
+    padding-left: var(--space-2);
+    border-left: 1px solid var(--border);
+}
+.graph-pin-tray-hops {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-weight: var(--font-semibold);
+}
+.graph-pin-tray-hops select {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font: inherit;
+    font-size: var(--text-xs);
+    padding: 2px 4px;
+}
+
+/* ========================================
+   RELATIONSHIPS MODAL — pairwise pinned paths
+   ======================================== */
+.relationship-modal-panel { max-width: 680px; }
+.relationship-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: var(--space-4);
+}
+.relationship-chip {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    padding: 2px 10px;
+    white-space: nowrap;
+}
+.relationship-chip-key {
+    color: var(--text-primary);
+    border-color: var(--accent);
+    font-weight: var(--font-semibold);
+}
+.relationship-chip-hop { color: var(--accent); }
+.relationship-chip-none { color: var(--text-tertiary); font-style: italic; }
+.relationship-unresolved {
+    flex-basis: 100%;
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+}
+.relationship-pairs {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 46vh;
+    overflow-y: auto;
+}
+.relationship-pair {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+}
+.relationship-pair-empty { opacity: 0.62; }
+.relationship-pair-chain {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--text-sm);
+}
+.relationship-pair-node {
+    color: var(--text-primary);
+    font-weight: var(--font-medium);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 180px;
+}
+.relationship-pair-via {
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 140px;
+}
+.relationship-pair-arrow { color: var(--text-tertiary); font-size: var(--text-xs); }
+
 /* ========================================
    SELECTION CARD PIVOTS — explore around
    ======================================== */

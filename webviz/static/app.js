@@ -666,7 +666,7 @@ function capGraphForRender(data, budget) {
     return { nodes, links, capped: true, original_count: data.nodes.length };
 }
 
-function renderGraph(data, filterDisconnected = true) {
+function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     const container = d3.select("#graph");
     const width = container.node().clientWidth;
     const height = container.node().clientHeight;
@@ -689,7 +689,7 @@ function renderGraph(data, filterDisconnected = true) {
     if (Array.isArray(data.builtin_users) && data.builtin_users.length) {
         _builtinUserSet = new Set(data.builtin_users.map(u => String(u).toLowerCase()));
     }
-    if (_hideBuiltinUsers && _builtinUserSet.size) {
+    if (!keepBuiltins && _hideBuiltinUsers && _builtinUserSet.size) {
         const keptNodes = data.nodes.filter(n =>
             !(n && n.type === 'user' && _builtinUserSet.has(String(n.name || '').toLowerCase())));
         const keptIds = new Set(keptNodes.map(n => n.id));
@@ -4241,9 +4241,10 @@ function _removeClusterForces() {
 }
 
 // Re-wire correlation hover after every renderGraph(); patch the global.
+// Rest args so every signature change (e.g. keepBuiltins) passes through.
 const _origRenderGraph = renderGraph;
-renderGraph = function (data, filterDisconnected) {
-    _origRenderGraph(data, filterDisconnected);
+renderGraph = function (...args) {
+    _origRenderGraph(...args);
     _wireHoverCorrelation();
     if (pathfinder.active) _bindPathfinderClicks();
     if (_clustersOn) {
@@ -6276,6 +6277,7 @@ document.addEventListener('DOMContentLoaded', function () {
     _renderGraphTrail();
     const pinBtn = document.getElementById('graph-selection-pin');
     if (pinBtn) pinBtn.addEventListener('click', () => togglePin(_graphSelected));
+    _initRelationshipUI();
 
     // First visit lands on the Command Deck; returning operators get
     // the tab they left. `hound.lastView` is written by switchView().
@@ -6596,6 +6598,208 @@ function _syncPinButton() {
     if (!btn || !_graphSelected) return;
     const pinned = _getPins().some((p) => p.id === _graphSelected.id);
     btn.textContent = pinned ? 'Unpin' : 'Pin';
+}
+
+// ========================================
+// RELATIONSHIPS — pairwise paths between pinned nodes
+// ========================================
+// "Pin a few systems, users or software, then find how they relate in one
+// click." The button on the pin tray calls /api/relationships/paths with the
+// newest pins (server caps at 8 ids = 28 pairs) and renders the result in a
+// modal: summary stats, one chain per pair, and a jump into the graph for
+// any pair or for the whole union subgraph.
+const _REL_MAX_IDS = 8; // must match the server cap (maxRelationshipIDs)
+let _relData = null;
+let _relEscHandler = null;
+
+function _relName(id) {
+    if (_relData) {
+        const n = (_relData.nodes || []).find((x) => x.id === id);
+        if (n) return n.display_name || n.name || id;
+    }
+    const p = _getPins().find((x) => x.id === id);
+    return p ? p.name : id;
+}
+
+async function findPinnedRelationships() {
+    const pins = _getPins();
+    if (pins.length < 2) {
+        HOUND.toast('Pin at least two nodes, then find relationships', { duration: 2600 });
+        return;
+    }
+    const ids = pins.slice(0, _REL_MAX_IDS).map((p) => p.id);
+    const hopsSel = document.getElementById('graph-rel-hops');
+    const hops = parseInt(hopsSel ? hopsSel.value : '4', 10) || 4;
+    const btn = document.getElementById('graph-find-rels');
+    if (btn) { btn.disabled = true; btn.textContent = 'Finding…'; }
+    try {
+        const r = await fetch(`/api/relationships/paths?ids=${encodeURIComponent(ids.join(','))}&max_hops=${hops}`);
+        let data = null;
+        try { data = await r.json(); } catch (e) { /* non-JSON error body */ }
+        if (!r.ok) {
+            const msg = (data && (data.message || data.error)) || `Relationships query failed (HTTP ${r.status})`;
+            HOUND.toast(msg, { type: 'error', duration: 3600 });
+            return;
+        }
+        _relData = data;
+        _renderRelationshipModal(data);
+        openRelationshipModal();
+    } catch (e) {
+        HOUND.toast('Relationships query failed: ' + e.message, { type: 'error', duration: 3600 });
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Find relationships'; }
+    }
+}
+
+function _relChip(text, cls) {
+    const el = document.createElement('span');
+    el.className = 'relationship-chip' + (cls ? ' ' + cls : '');
+    el.textContent = text;
+    return el;
+}
+
+function _renderRelationshipModal(data) {
+    const summaryEl = document.getElementById('relationship-summary');
+    const pairsEl = document.getElementById('relationship-pairs');
+    if (!summaryEl || !pairsEl) return;
+    summaryEl.textContent = '';
+    pairsEl.textContent = '';
+
+    const s = data.summary || {};
+    summaryEl.appendChild(_relChip(`${s.pairs_connected || 0} / ${s.pairs_total || 0} pairs connected`, 'relationship-chip-key'));
+    if (s.pairs_connected > 0) {
+        summaryEl.appendChild(_relChip(`avg ${s.avg_hops} hops`));
+        summaryEl.appendChild(_relChip(`deepest ${s.max_path_hops} hops`));
+    }
+    summaryEl.appendChild(_relChip(`${(data.nodes || []).length} nodes · ${(data.links || []).length} edges`));
+    const unresolved = s.unresolved || [];
+    if (unresolved.length) {
+        const note = document.createElement('p');
+        note.className = 'relationship-unresolved';
+        note.textContent = `No path within ${data.max_hops} hops: ` + unresolved.join('; ');
+        summaryEl.appendChild(note);
+    }
+
+    (data.pairs || []).forEach((pair, idx) => {
+        const row = document.createElement('div');
+        row.className = 'relationship-pair' + (pair.found ? '' : ' relationship-pair-empty');
+
+        const chain = document.createElement('div');
+        chain.className = 'relationship-pair-chain';
+        const from = document.createElement('span');
+        from.className = 'relationship-pair-node';
+        from.textContent = _relName(pair.from);
+        chain.appendChild(from);
+        if (pair.found) {
+            (pair.via || []).forEach((vid) => {
+                const sep = document.createElement('span');
+                sep.className = 'relationship-pair-arrow';
+                sep.textContent = '→';
+                chain.appendChild(sep);
+                const mid = document.createElement('span');
+                mid.className = 'relationship-pair-via';
+                mid.textContent = _relName(vid);
+                chain.appendChild(mid);
+            });
+            const sep = document.createElement('span');
+            sep.className = 'relationship-pair-arrow';
+            sep.textContent = '→';
+            chain.appendChild(sep);
+        }
+        const to = document.createElement('span');
+        to.className = 'relationship-pair-node';
+        to.textContent = _relName(pair.to);
+        chain.appendChild(to);
+        row.appendChild(chain);
+
+        if (pair.found) {
+            row.appendChild(_relChip(`${pair.hops} hop${pair.hops === 1 ? '' : 's'}`, 'relationship-chip-hop'));
+            const view = document.createElement('button');
+            view.type = 'button';
+            view.className = 'btn btn-ghost btn-sm';
+            view.textContent = 'View';
+            view.title = 'Render this path in the graph and highlight it';
+            view.addEventListener('click', () => _viewRelationshipPair(idx));
+            row.appendChild(view);
+        } else {
+            row.appendChild(_relChip('no path', 'relationship-chip-none'));
+        }
+        pairsEl.appendChild(row);
+    });
+
+    const unionBtn = document.getElementById('relationship-show-union');
+    if (unionBtn) {
+        const count = (data.nodes || []).length;
+        unionBtn.disabled = !count;
+        unionBtn.textContent = count
+            ? `Show union in graph (${count} nodes)`
+            : 'Show union in graph';
+    }
+}
+
+function openRelationshipModal() {
+    const modal = document.getElementById('relationship-modal');
+    if (!modal) return;
+    modal.classList.add('visible');
+    _relEscHandler = (e) => { if (e.key === 'Escape') closeRelationshipModal(); };
+    document.addEventListener('keydown', _relEscHandler);
+}
+
+function closeRelationshipModal() {
+    const modal = document.getElementById('relationship-modal');
+    if (modal) modal.classList.remove('visible');
+    if (_relEscHandler) {
+        document.removeEventListener('keydown', _relEscHandler);
+        _relEscHandler = null;
+    }
+}
+
+// Render a subgraph into the Graph view (trail keeps the way back), then
+// optionally animate one pair's chain on top of it.
+function _viewRelationshipSubgraph(nodes, links, label, pair) {
+    closeRelationshipModal();
+    switchView('graph');
+    _pushGraphTrail(label);
+    currentData = { nodes: nodes || [], links: links || [] };
+    // keepBuiltins: the relationship view shows exactly what was pinned —
+    // a pinned built-in account must survive the global hide toggle.
+    renderGraph(currentData, true, true);
+    if (pair && pair.ordered_ids && pair.ordered_ids.length > 1) {
+        _animatePath({ ordered_ids: pair.ordered_ids });
+        _pathStatus(`Relationship: ${pair.hops} hop${pair.hops === 1 ? '' : 's'} — ${_relName(pair.from)} ↔ ${_relName(pair.to)}`);
+    } else {
+        _pathStatus(null);
+    }
+}
+
+function _viewRelationshipPair(idx) {
+    const pair = _relData && _relData.pairs ? _relData.pairs[idx] : null;
+    if (!pair || !pair.found) return;
+    _viewRelationshipSubgraph(pair.nodes, pair.links,
+        `Relationship: ${_relName(pair.from)} ↔ ${_relName(pair.to)}`, pair);
+}
+
+function _viewRelationshipUnion() {
+    if (!_relData || !(_relData.nodes || []).length) return;
+    _viewRelationshipSubgraph(_relData.nodes, _relData.links,
+        `Relationships (${(_relData.nodes || []).length} nodes)`, null);
+}
+
+function _initRelationshipUI() {
+    const findBtn = document.getElementById('graph-find-rels');
+    if (findBtn) findBtn.addEventListener('click', findPinnedRelationships);
+    const close = document.getElementById('relationship-close');
+    if (close) close.addEventListener('click', closeRelationshipModal);
+    const close2 = document.getElementById('relationship-close-2');
+    if (close2) close2.addEventListener('click', closeRelationshipModal);
+    const union = document.getElementById('relationship-show-union');
+    if (union) union.addEventListener('click', _viewRelationshipUnion);
+    const modal = document.getElementById('relationship-modal');
+    if (modal) {
+        // Click on the backdrop (not the panel) dismisses, like the
+        // exclusion modal's data-bind-click pair.
+        modal.addEventListener('click', (e) => { if (e.target === modal) closeRelationshipModal(); });
+    }
 }
 
 // ========================================

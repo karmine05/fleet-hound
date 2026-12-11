@@ -418,6 +418,17 @@
         <div class="graph-pin-tray" id="graph-pin-tray" hidden aria-label="Pinned nodes">
             <span class="graph-pin-tray-label">Pinned</span>
             <span class="graph-pin-tray-chips" id="graph-pin-tray-chips"></span>
+            <span class="graph-pin-tray-actions">
+                <label class="graph-pin-tray-hops">Hops
+                    <select id="graph-rel-hops" aria-label="Maximum hops between pinned nodes">
+                        <option value="2">2</option>
+                        <option value="4" selected>4</option>
+                        <option value="6">6</option>
+                    </select>
+                </label>
+                <button type="button" class="btn btn-primary btn-sm" id="graph-find-rels"
+                        title="Find the shortest relationships between the pinned nodes">Find relationships</button>
+            </span>
         </div>
     </div>
 
@@ -772,6 +783,23 @@
             <div class="modal-footer">
                 <button class="btn btn-secondary" data-bind-click="b40">Cancel</button>
                 <button class="btn btn-primary" data-bind-click="b41">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Relationships Modal: pairwise shortest paths between pinned nodes.
+         Populated by _renderRelationshipModal(); buttons wired in JS (CSP). -->
+    <div id="relationship-modal" class="modal-overlay" aria-label="Pinned node relationships">
+        <div class="modal-panel relationship-modal-panel">
+            <div class="modal-header">
+                <h2>Relationships</h2>
+                <button class="modal-close" id="relationship-close" aria-label="Close relationships">&times;</button>
+            </div>
+            <div id="relationship-summary" class="relationship-summary" aria-live="polite"></div>
+            <div id="relationship-pairs" class="relationship-pairs"></div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="relationship-close-2">Close</button>
+                <button class="btn btn-primary" id="relationship-show-union">Show union in graph</button>
             </div>
         </div>
     </div>
