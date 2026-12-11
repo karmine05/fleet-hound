@@ -5821,8 +5821,22 @@ async function showExtensionDetail(key) {
                     </div>
                 </div>
             </div>
+            <div style="margin-top: var(--space-5); text-align: right;">
+                <button class="btn btn-ghost" id="ext-graph-jump-btn">View on graph →</button>
+            </div>
         `;
         modal.classList.add('visible');
+        // Deep-link into the graph, same as Shadow IT / OODA findings: the
+        // extension is a Software node (software_<extension_key>), so the
+        // analyst lands on its ego network from the risk detail.
+        const extJumpBtn = body.querySelector('#ext-graph-jump-btn');
+        if (extJumpBtn) {
+            extJumpBtn.onclick = () => {
+                modal.classList.remove('visible');
+                if (typeof switchView === 'function') switchView('graph');
+                setTimeout(() => _jumpToCorrelation('software_' + (ext.extension_key || key)), 60);
+            };
+        }
         // The plain host table above stays if the removal preflight fails.
         _extRemovalLoad(ext.extension_key || key, data.hosts || []);
     } catch (error) {
