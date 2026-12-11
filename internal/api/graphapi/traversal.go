@@ -318,11 +318,16 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 	// neutral link back to the seed carrying the matched slugs.
 	peersBy := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("peers")))
 	if peersBy != "" {
-		if kind != "software" || (peersBy != "category" && peersBy != "vendor") {
-			httpx.Error(w, http.StatusBadRequest, "peers must be category or vendor, and id must be a software id")
+		switch {
+		case kind == "software" && (peersBy == "category" || peersBy == "vendor"):
+			h.softwarePeers(w, r, name, peersBy)
+		case kind == "host" && peersBy == "team":
+			h.hostTeamPeers(w, r, name)
+		default:
+			httpx.Error(w, http.StatusBadRequest,
+				"peers must be category or vendor (software id) or team (host id)")
 			return
 		}
-		h.softwarePeers(w, r, name, peersBy)
 		return
 	}
 
@@ -613,6 +618,85 @@ func (h *handlers) softwarePeers(w http.ResponseWriter, r *http.Request, name an
 		shared, _ := row.Get("shared")
 		links = append(links, map[string]any{
 			"source": seedID, "target": id, "type": peersBy, "shared": shared,
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "truncated": truncated})
+}
+
+// hostTeamPeers answers "same team" for a host seed: every other Host
+// with the same team_id, tied to the seed by a neutral link carrying the
+// team name in "shared". Team membership is a property today (the plan's
+// Team node is not landed), so this is a property-peer query like
+// softwarePeers, not a traversal.
+func (h *handlers) hostTeamPeers(w http.ResponseWriter, r *http.Request, name any) {
+	ctx, db := r.Context(), h.d.DB
+	seedRecs, err := db.Run(ctx,
+		"MATCH (s:Host {fleet_host_id: $fid}) RETURN s AS n LIMIT 1",
+		map[string]any{"fid": name})
+	if err != nil {
+		if graphdb.IsTransient(err) {
+			h.log().Warn("correlate peers transient", "err", err)
+			httpx.Error(w, http.StatusServiceUnavailable, "Database transient error")
+			return
+		}
+		h.log().Error("correlate peers failed", "err", err)
+		httpx.Error(w, http.StatusInternalServerError, "Correlate query failed")
+		return
+	}
+	if len(seedRecs) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "links": []any{}, "truncated": false})
+		return
+	}
+	seedRaw, _ := seedRecs[0].Get("n")
+	seedObj := serializeGraphNode(seedRaw)
+	if seedObj == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "links": []any{}, "truncated": false})
+		return
+	}
+	seedID, _ := seedObj["id"].(string)
+
+	rows, err := db.Run(ctx, `
+		MATCH (s:Host {fleet_host_id: $fid})
+		WHERE s.team_id IS NOT NULL
+		MATCH (o:Host)
+		WHERE o.team_id = s.team_id AND o <> s
+		RETURN o AS peer, coalesce(s.team_name, toString(s.team_id)) AS team
+		ORDER BY o.hostname ASC
+		LIMIT `+fmt.Sprintf("%d", maxPeersPerQuery+1),
+		map[string]any{"fid": name})
+	if err != nil {
+		if graphdb.IsTransient(err) {
+			h.log().Warn("correlate peers transient", "err", err)
+			httpx.Error(w, http.StatusServiceUnavailable, "Database transient error")
+			return
+		}
+		h.log().Error("correlate peers query failed", "err", err)
+		httpx.Error(w, http.StatusInternalServerError, "Correlate query failed")
+		return
+	}
+	truncated := len(rows) > maxPeersPerQuery
+	if truncated {
+		rows = rows[:maxPeersPerQuery]
+	}
+
+	nodes := []any{seedObj}
+	links := []any{}
+	seen := map[string]bool{seedID: true}
+	for _, row := range rows {
+		raw, _ := row.Get("peer")
+		obj := serializeGraphNode(raw)
+		if obj == nil {
+			continue
+		}
+		id, _ := obj["id"].(string)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		nodes = append(nodes, obj)
+		team, _ := row.Get("team")
+		links = append(links, map[string]any{
+			"source": seedID, "target": id, "type": "team", "shared": []any{team},
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "truncated": truncated})

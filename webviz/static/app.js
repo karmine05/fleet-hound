@@ -7307,6 +7307,7 @@ const _PIVOT_PRESETS = {
     host: [
         { label: 'Its users', types: 'user', depth: 1 },
         { label: 'Its software', types: 'software', depth: 1 },
+        { label: 'Same team', peers: 'team' },
     ],
     user: [
         { label: 'Their hosts', types: 'host', depth: 1 },
