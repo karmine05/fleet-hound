@@ -7073,15 +7073,17 @@ function _restoreGraphTrail(index) {
 // types (the ?types= filter) and renders the ego network in the graph.
 const _PIVOT_PRESETS = {
     host: [
-        { label: 'Its users', types: 'user' },
-        { label: 'Its software', types: 'software' },
+        { label: 'Its users', types: 'user', depth: 1 },
+        { label: 'Its software', types: 'software', depth: 1 },
     ],
     user: [
-        { label: 'Their hosts', types: 'host' },
+        { label: 'Their hosts', types: 'host', depth: 1 },
+        { label: 'Their software', types: 'software', depth: 2 },
     ],
     software: [
-        { label: 'Hosts with it', types: 'host' },
-        { label: 'Co-installed software', types: 'software' },
+        { label: 'Hosts with it', types: 'host', depth: 1 },
+        { label: 'Who installed it', types: 'user', depth: 2 },
+        { label: 'Co-installed software', types: 'software', depth: 2 },
     ],
 };
 
@@ -7109,7 +7111,7 @@ function updateGraphSelectionPivots(d) {
 function pivotGraph(node, preset) {
     const name = node.display_name || node.name || node.id;
     showStatus(`Exploring ${preset.label.toLowerCase()} of ${name}...`);
-    const url = `/api/correlate?id=${encodeURIComponent(node.id)}&depth=2&types=${encodeURIComponent(preset.types)}`;
+    const url = `/api/correlate?id=${encodeURIComponent(node.id)}&depth=${preset.depth || 2}&types=${encodeURIComponent(preset.types)}`;
     _fetchJSONOrThrow(url).then((data) => {
         if (data.error) throw new Error(data.message || data.error);
         const nodes = data.nodes || [];

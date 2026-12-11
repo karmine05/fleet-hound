@@ -328,7 +328,12 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ?types=host,software narrows the ego network to the node types the
-	// caller's pivot preset cares about; links with a filtered endpoint drop.
+	// caller's pivot preset cares about. Emitting only the focus types
+	// renders disconnected soup — every link loses its bridge endpoint —
+	// so the emitted set is: the seed, every focus-type node, and the
+	// bridges that connect the focus set back to the seed (a node adjacent
+	// to a focus node AND to the seed or another bridge). Links still drop
+	// when an endpoint falls outside the set.
 	allowed := map[string]bool{}
 	if typesRaw := strings.TrimSpace(r.URL.Query().Get("types")); typesRaw != "" {
 		for _, t := range strings.Split(typesRaw, ",") {
@@ -337,12 +342,100 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	keepType := func(obj map[string]any) bool {
-		if len(allowed) == 0 {
-			return true
+
+	// Pass 1: serialize every reachable endpoint once, keyed by element id.
+	objsByID := map[string]map[string]any{}
+	adj := map[string]map[string]bool{}
+	for _, rec := range recs {
+		for _, gn := range []any{rec.n, rec.m} {
+			obj := serializeGraphNode(gn)
+			if obj == nil {
+				continue
+			}
+			n, ok := asNode(gn)
+			if !ok {
+				continue
+			}
+			if _, dup := objsByID[n.ElementId]; !dup {
+				objsByID[n.ElementId] = obj
+			}
 		}
-		t, _ := obj["type"].(string)
-		return allowed[t]
+		if rec.r == nil {
+			continue
+		}
+		a, aOK := asNode(rec.n)
+		b, bOK := asNode(rec.m)
+		if !aOK || !bOK {
+			continue
+		}
+		if adj[a.ElementId] == nil {
+			adj[a.ElementId] = map[string]bool{}
+		}
+		if adj[b.ElementId] == nil {
+			adj[b.ElementId] = map[string]bool{}
+		}
+		adj[a.ElementId][b.ElementId] = true
+		adj[b.ElementId][a.ElementId] = true
+	}
+
+	// Pass 2: emission set. Without ?types= everything stays (the pre-bridge
+	// behaviour, byte-for-byte); with it, focus + seed + bridges only.
+	emit := map[string]bool{}
+	if len(allowed) == 0 {
+		for id := range objsByID {
+			emit[id] = true
+		}
+	} else {
+		focus := map[string]bool{}
+		for id, obj := range objsByID {
+			t, _ := obj["type"].(string)
+			if allowed[t] {
+				focus[id] = true
+				emit[id] = true
+			}
+		}
+		seedID := ""
+		if len(recs) > 0 {
+			if n, ok := asNode(recs[0].n); ok {
+				seedID = n.ElementId
+				emit[seedID] = true // the seed anchors the exploration
+			}
+		}
+		// Bridges: grow from the seed outward; a candidate joins only when
+		// it touches a focus node and the seed side. Round cap keeps a
+		// pathological graph from spinning (real pivot shapes need <=2).
+		for round := 0; round < 8; round++ {
+			changed := false
+			for id, nbs := range adj {
+				if emit[id] || focus[id] {
+					continue
+				}
+				touchesFocus := false
+				for f := range nbs {
+					if focus[f] {
+						touchesFocus = true
+						break
+					}
+				}
+				if !touchesFocus {
+					continue
+				}
+				touchesSeedSide := id == seedID
+				for x := range nbs {
+					if x == seedID || (emit[x] && !focus[x]) {
+						touchesSeedSide = true
+						break
+					}
+				}
+				if touchesSeedSide {
+					emit[id] = true
+					changed = true
+				}
+			}
+			if !changed {
+				break
+			}
+		}
 	}
 
 	var order []string
@@ -355,16 +448,21 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 		nodesByID[id] = obj
 	}
 	byElement := map[string]map[string]any{}
-	linkKeys := map[string]struct{}{}
-	links := []any{}
 	for _, rec := range recs {
 		for _, gn := range []any{rec.n, rec.m} {
-			if obj := serializeGraphNode(gn); obj != nil && keepType(obj) {
-				put(obj)
-				n, _ := asNode(gn)
+			n, ok := asNode(gn)
+			if !ok || !emit[n.ElementId] {
+				continue
+			}
+			if obj := objsByID[n.ElementId]; obj != nil {
+				put(obj) // put dedupes by id
 				byElement[n.ElementId] = obj
 			}
 		}
+	}
+	linkKeys := map[string]struct{}{}
+	links := []any{}
+	for _, rec := range recs {
 		if rec.r == nil {
 			continue
 		}
