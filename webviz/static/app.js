@@ -711,6 +711,11 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     const _hubTypes = new Set((data.nodes || []).map((n) => n.type));
     _ensureHubLegend(_hubTypes.has('category'), _hubTypes.has('vendor'));
 
+    // Edge-type legend entries for the pivot edges (category/vendor/team) the
+    // current graph carries; uses/installed ship in the static markup.
+    const _edgeTypes = new Set((data.links || []).map((l) => l.type).filter(Boolean));
+    _ensureEdgeLegend(_edgeTypes);
+
     // Graph loads at boot while its view is still hidden, so the
     // container measures 0×0 and every node gets pinned to the
     // top-left corner of an invisible canvas. Remember the payload
@@ -882,12 +887,42 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     // Edge typing: identity edges are solid teal, install edges are dashed
     // slate, anything else (has_label, …) stays neutral. Presentation only —
     // the payload is untouched, and CSS classes (highlight/dim) still win.
-    const linkStroke = (d) => d.type === 'uses' ? typeUser
-        : d.type === 'installed' ? typeSoftware : textTertiary;
-    const linkDash = (d) => d.type === 'installed' ? '4 3' : null;
-    const linkWidth = (d) => d.type === 'uses' ? 1.2 : 0.9;
-    const linkOpacity = (d) => d.type === 'uses' ? 0.22
-        : d.type === 'installed' ? 0.14 : 0.10;
+    // Edge typing (B5): every relationship reads without labels. Solid teal
+    // = identity uses; short-dash slate = installed-on; the taxonomy/team
+    // pivots get their own dash pattern plus a hint of the hub's colour, so
+    // hub-and-spoke and same-team graphs are legible at a glance. Anything
+    // else (has_label, in_category, …) stays a faint neutral line.
+    const linkStroke = (d) => {
+        switch (d.type) {
+            case 'uses': return typeUser;
+            case 'installed': return typeSoftware;
+            case 'category': return typeCategory;
+            case 'vendor': return typeVendor;
+            case 'team': return typeHost;
+            default: return textTertiary;
+        }
+    };
+    const linkDash = (d) => {
+        switch (d.type) {
+            case 'installed': return '4 3';
+            case 'category': return '2 4';
+            case 'vendor': return '8 3';
+            case 'team': return '12 3 3 3';
+            default: return null;
+        }
+    };
+    const linkWidth = (d) => (d.type === 'uses' ? 1.2
+        : (d.type === 'category' || d.type === 'vendor' || d.type === 'team') ? 1.0 : 0.9);
+    const linkOpacity = (d) => {
+        switch (d.type) {
+            case 'uses': return 0.22;
+            case 'installed': return 0.14;
+            case 'category': return 0.20;
+            case 'vendor': return 0.20;
+            case 'team': return 0.16;
+            default: return 0.10;
+        }
+    };
 
     const link = root.append("g")
         .attr("class", "links")
@@ -7721,6 +7756,37 @@ function _ensureHubLegend(hasCategory, hasVendor) {
     };
     ensure('legend-hub-category', '--type-category', 'Category hub', hasCategory);
     ensure('legend-hub-vendor', '--type-vendor', 'Vendor hub', hasVendor);
+}
+
+// Edge-type legend entries for the pivot edges (category/vendor/team), shown
+// only while the current graph carries them — the dash swatch mirrors the
+// canvas treatment. uses/installed already ship in the static legend markup.
+// Mirrors _ensureHubLegend's ensure / show-hide pattern.
+const _EDGE_LEGEND_KINDS = [
+    { type: 'category', label: 'Category link' },
+    { type: 'vendor', label: 'Vendor link' },
+    { type: 'team', label: 'Same team' },
+];
+function _ensureEdgeLegend(presentTypes) {
+    const legend = document.querySelector('.graph-legend');
+    if (!legend) return;
+    _EDGE_LEGEND_KINDS.forEach(({ type, label }) => {
+        const cls = 'legend-edge-' + type;
+        let item = legend.querySelector('.' + cls);
+        const show = presentTypes.has(type);
+        if (!item) {
+            if (!show) return;
+            item = document.createElement('span');
+            item.className = 'legend-item legend-edge ' + cls;
+            const line = document.createElement('i');
+            line.className = 'legend-line legend-line--' + type;
+            const text = document.createElement('span');
+            text.textContent = label;
+            item.append(line, text);
+            legend.appendChild(item);
+        }
+        item.hidden = !show;
+    });
 }
 
 // C4's per-host and per-software piece: the install-channel mix (distinct

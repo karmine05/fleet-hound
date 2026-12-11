@@ -719,6 +719,22 @@ textarea {
     border-radius: 0;
     border-top: 2px dashed var(--type-software);
 }
+/* Pivot-edge swatches: dotted = category, long-dash = vendor, dash-dot = team. */
+.legend-line--category {
+    height: 0;
+    border-radius: 0;
+    border-top: 2px dotted var(--type-category);
+}
+.legend-line--vendor {
+    height: 0;
+    border-radius: 0;
+    border-top: 2px dashed var(--type-vendor);
+}
+.legend-line--team {
+    height: 0;
+    border-radius: 0;
+    border-top: 2px dashed var(--type-host);
+}
 @media (max-width: 700px) {
     /* Phones keep the node dots; the edge swatches crowd the pill. */
     .legend-edge { display: none; }
