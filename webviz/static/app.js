@@ -1284,6 +1284,9 @@ function _renderSelectionFacts(d) {
         if (risk) rows.push(['Shadow IT', _RISK_LABELS[risk] || risk, false, risk]);
     }
     if (d.type === 'host' && d.team_name) rows.push(['Team', d.team_name, false]);
+    if (d.type === 'host' && d.platform) {
+        rows.push(['Platform', d.os_version ? `${d.platform} · ${d.os_version}` : d.platform, false]);
+    }
     const deg = _nodeDegree(d);
     if (deg > 0) {
         const breakdown = _neighborBreakdown(d);

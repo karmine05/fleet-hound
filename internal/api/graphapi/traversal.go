@@ -93,6 +93,14 @@ func serializeGraphNode(v any) map[string]any {
 			"type":          "host",
 			"details":       hostDetails(props),
 		}
+		// Surface OS/platform as explicit fields (they were only folded into
+		// the details string) so the inspector can show host context.
+		if truthy(props["platform"]) {
+			node["platform"] = props["platform"]
+		}
+		if truthy(props["os_version"]) {
+			node["os_version"] = props["os_version"]
+		}
 		return withTeam(node, props)
 	case slices.Contains(n.Labels, "User"):
 		if !truthy(props["username"]) {

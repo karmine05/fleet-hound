@@ -178,14 +178,23 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 	hostFids := []any{}
 	for _, rec := range hostRecs {
 		fid, hn := rec["fleet_host_id"], rec["hostname"]
-		add(withTeam(map[string]any{
+		hnode := map[string]any{
 			"id":            "host_" + pyFmt(fid),
 			"name":          hn,
 			"display_name":  hostfilter.DisambiguatedDisplayName(hn, fid, counts),
 			"fleet_host_id": fid,
 			"type":          "host",
 			"details":       hostDetails(rec),
-		}, rec))
+		}
+		// Surface OS/platform as explicit fields (they were only folded into
+		// the details string) so the inspector can show host context.
+		if truthy(rec["platform"]) {
+			hnode["platform"] = rec["platform"]
+		}
+		if truthy(rec["os_version"]) {
+			hnode["os_version"] = rec["os_version"]
+		}
+		add(withTeam(hnode, rec))
 		if fid != nil {
 			hostFids = append(hostFids, fid)
 		}
