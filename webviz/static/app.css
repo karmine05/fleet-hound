@@ -2094,6 +2094,22 @@ input:focus + .slider {
     white-space: nowrap;
 }
 
+.mix-legend-item--clickable {
+    cursor: pointer;
+    border-radius: 4px;
+    padding: 1px 3px;
+    margin: -1px -3px;
+}
+
+.mix-legend-item--clickable:hover {
+    background: var(--bg-tertiary);
+}
+
+.mix-legend-item--clickable:focus-visible {
+    outline: 2px solid var(--text-primary);
+    outline-offset: 1px;
+}
+
 .mix-legend-item strong {
     color: var(--text-primary);
     font-family: var(--font-mono);

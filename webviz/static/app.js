@@ -4023,12 +4023,35 @@ function renderShadowComposition(data) {
     if (legend) {
         legend.innerHTML = segments
             .filter((s) => s.count)
-            .map((s) => `
-                <span class="mix-legend-item">
+            .map((s) => {
+                const clickable = s.key !== 'other';
+                const cls = clickable ? 'mix-legend-item mix-legend-item--clickable' : 'mix-legend-item';
+                const extra = clickable
+                    ? ` data-key="${escapeHtml(s.key)}" role="button" tabindex="0"` +
+                      ` title="Filter to ${escapeHtml(s.label)} (${s.count})"` +
+                      ` aria-label="Filter detections to ${escapeHtml(s.label)}: ${s.count}"`
+                    : '';
+                return `
+                <span class="${cls}"${extra}>
                     <span class="comp-swatch" style="background: ${s.color}"></span>
                     ${escapeHtml(s.label)} <strong>${HOUND.fmt.int(s.count)}</strong>
-                </span>`)
+                </span>`;
+            })
             .join('') || '<span class="mix-legend-item">No detections in this scope</span>';
+        // Delegated filter shortcuts: the legend is a bigger, easier target
+        // than a thin ribbon segment, so it doubles as navigation. Handler is
+        // attached once per container (the innerHTML above only swaps children).
+        if (!legend.dataset.delegated) {
+            legend.dataset.delegated = '1';
+            const act = (e) => {
+                const item = e.target.closest('.mix-legend-item--clickable');
+                if (item && item.dataset.key) _filterShadowByType(item.dataset.key);
+            };
+            legend.addEventListener('click', act);
+            legend.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); act(e); }
+            });
+        }
     }
 }
 
