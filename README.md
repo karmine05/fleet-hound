@@ -17,7 +17,7 @@ Everything ships as two containers. There is no host-side Go toolchain or dev se
 
 | Capability | What it does | Backed by |
 |------------|--------------|-----------|
-| **Command Deck** | Landing view: sampled fleet constellation, headline counts, Shadow IT / Extension / fleet-delta cards, and the current OODA cycle. Summaries only — each card deep-links into the view that owns the filters. | `GET /api/graph/full?sample=N`, `internal/api/graphapi/sample.go` |
+| **Command Deck** | Landing view: sampled fleet constellation, headline counts, Shadow IT / Extension / fleet-delta cards, a recent-actions strip off the operator audit log, and the current OODA cycle with a findings-per-cycle trend sparkline. Summaries only — each card deep-links into the view that owns the filters. | `GET /api/graph/full?sample=N`, `internal/api/graphapi/sample.go`, `GET /api/audit`, `GET /api/ooda/cycles` |
 | **Universal Security Graph** | Models every host, user, and software install as nodes/edges in a Bolt-protocol graph DB. | `internal/ingest` → Memgraph |
 | **Differential ETL** | Tracks `last_run_timestamp` per team in the state file, fetches only `updated_at` deltas on subsequent runs. `--full-scan` overrides. | `fleethound etl`, `internal/etl`, `internal/fleet` |
 | **Blast Radius & Path Tracing** | Walks the graph from a compromised host, identity, or package to surface host reach, user impact, lateral movement, and platform spread. Seeds carry risk context (extension band, built-in/superuser flags, vendor, seen window) plus the top co-installed software on the reached hosts; any result exports to CSV. | `GET /api/blast-radius`, `GET /api/path` |
@@ -37,7 +37,7 @@ Everything ships as two containers. There is no host-side Go toolchain or dev se
 
 ### Command Deck
 
-The front door. On a first visit the app opens here; returning operators resume their last tab. The constellation is a degree-ranked, type-balanced sample — never presented as the full graph, and labelled as a sample in the caption.
+The front door. On a first visit the app opens here; returning operators resume their last tab. The constellation is a degree-ranked, type-balanced sample — never presented as the full graph, and labelled as a sample in the caption. Below the exposure cards a **Recent actions** strip surfaces the operator audit log — authorizes, extension removals, worker triggers, backups — newest first, and the Autonomy strip carries a **trend sparkline**: shadow-IT findings per OODA cycle over the recent window, so a rising posture is visible at a glance.
 
 ![Light mode](assets/overview-light.png)
 
@@ -53,7 +53,7 @@ Edges read without labels — solid teal = uses, short-dash slate = installed-on
 
 The inspector card is the cockpit: the node's Shadow-IT flag (risk-tinted), its team, platform + OS version, connection count with a neighbour-type breakdown, and — for software and identities — the top teams and platforms their host neighbours carry. **Explore around** presets and the right-click menu pivot to any neighbour kind (its users, its software, hosts with it, co-installed, same category/vendor/team), and taxonomy hubs pivot back to their member cloud.
 
-Exploration has memory: a breadcrumb trail with **←/→ back–forward** (or Alt+←/Alt+→) walks every step, **Views** saves the whole reading state — scope, layout, colours, pins — under a name, and the active scope serialises into a `#scope=` hash so any filtered view is a shareable link.
+Exploration has memory: a breadcrumb trail with **←/→ back–forward** (or Alt+←/Alt+→) walks every step, and **Views** saves the whole reading state — scope, layout, colours, pins — under a name. Shared views live server-side (`config/views.json`, cap 20) so every operator sees the same ones, marked with a **shared** pill; each row's ⧉ copies a `#view=<name>` link that lands the recipient on the exact scope, and the active scope serialises into a `#scope=` hash so any filtered graph is a shareable link on its own.
 
 The pin tray keeps pinned nodes on the canvas; **Find relationships** takes the newest pins (server caps at 8 ids = 28 pairs) with a hops selector, lists each pair's via-chain plus how many nodes the pair shares (co-installed software, common users), and renders any pair — or their union — as a graph subgraph with a trail of crumbs back to the full graph.
 
