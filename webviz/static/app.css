@@ -4063,6 +4063,28 @@ input:focus + .slider {
     font-size: var(--text-xs);
     color: var(--text-tertiary);
 }
+
+/* Actionable chips (AUTHORIZE → Shadow IT, extension_* → Extensions,
+   view_* → Graph) are real buttons: reset the UA chrome, keep the chip
+   look, and add the hover/focus affordance. */
+button.audit-chip {
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+}
+
+button.audit-chip:hover strong { text-decoration: underline; }
+button.audit-chip:hover .audit-chip-details { color: var(--text-primary); }
+
+button.audit-chip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
 .delta-cell strong.flat { color: var(--text-secondary); }
 
 /* ---- OODA rail ---- */

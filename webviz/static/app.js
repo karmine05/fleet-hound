@@ -7016,7 +7016,16 @@ function _wireExtensionsUI() {
     // renderAuditStrip paints the newest operator/remediation actions as
     // chips: AUTHORIZE, extension_uninstall, worker triggers, backups. The
     // server already skips OODA_CYCLE telemetry (it has the Autonomy
-    // section), so this just renders what comes back.
+    // section), so this just renders what comes back. Chips whose action
+    // has an owning view render as buttons that jump there.
+    const AUDIT_JUMP = {
+        AUTHORIZE: 'shadow-it',
+        extension_uninstall: 'extensions',
+        extensions_refresh: 'extensions',
+        view_save: 'graph',
+        view_delete: 'graph',
+    };
+
     function renderAuditStrip(entries) {
         const strip = $('ov-audit');
         const list = $('ov-audit-list');
@@ -7025,8 +7034,14 @@ function _wireExtensionsUI() {
         list.textContent = '';
         if (!items.length) { strip.hidden = true; return; }
         for (const e of items) {
-            const chip = document.createElement('span');
+            const jump = AUDIT_JUMP[e.action];
+            const chip = document.createElement(jump ? 'button' : 'span');
             chip.className = 'audit-chip';
+            if (jump) {
+                chip.type = 'button';
+                chip.title = 'Open ' + jump.replace(/-/g, ' ') + ' — ' + e.action;
+                chip.addEventListener('click', () => switchView(jump));
+            }
             const act = document.createElement('strong');
             act.textContent = e.action;
             chip.appendChild(act);
