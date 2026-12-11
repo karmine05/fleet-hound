@@ -6284,6 +6284,8 @@ function _wireExtensionsUI() {
             }
         });
 
+        renderDecideChips(cycle);
+
         if (!enabled) {
             meta.textContent = 'Autonomy off — enable OODA_ENABLED to run cycles.';
             if (runBtn) runBtn.disabled = true;
@@ -6305,6 +6307,45 @@ function _wireExtensionsUI() {
         if (cycle.finished_iso) parts.push(HOUND.fmt.relativeTime(cycle.finished_iso));
         if (status.cycles_failed) parts.push(`${status.cycles_failed} failed`);
         meta.textContent = parts.join(' · ');
+    }
+
+    // Decide-phase finding counts from the last cycle, as jump chips into
+    // the Shadow IT view. Counts absent from older cycle rows are skipped;
+    // with nothing to show the strip hides itself.
+    function renderDecideChips(cycle) {
+        const box = $('ooda-decide');
+        if (!box) return;
+        const decide = ((cycle && cycle.phases) || []).find((p) => p.name === 'decide');
+        const s = (decide && decide.ok && decide.summary) || null;
+        const chips = [];
+        if (s) {
+            if (Number(s.shadow_it_count) > 0) chips.push({ n: s.shadow_it_count, label: 'shadow findings', type: 'all' });
+            if (Number(s.new_swarm_count) > 0) chips.push({ n: s.new_swarm_count, label: 'new swarms', type: 'new_swarm' });
+            if (Number(s.rare_next_to_bad_count) > 0) chips.push({ n: s.rare_next_to_bad_count, label: 'rare next to bad', type: 'rare_next_to_bad' });
+        }
+        box.innerHTML = '';
+        box.hidden = chips.length === 0;
+        chips.forEach((c) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ooda-decide-chip';
+            btn.textContent = `${HOUND.fmt.int(c.n)} ${c.label}`;
+            btn.title = `Open Shadow IT — ${c.label}`;
+            btn.addEventListener('click', () => gotoShadowDetection(c.type));
+            box.appendChild(btn);
+        });
+    }
+
+    // Jump to the Shadow IT view pre-filtered to one detection type. The
+    // select is set before the switch so onEnter's first load (if any)
+    // already sees the filter; an explicit reload covers the
+    // already-loaded case (onEnter only loads once).
+    function gotoShadowDetection(type) {
+        const sel = document.getElementById('shadow-detection-type-filter');
+        if (sel) sel.value = type;
+        const wasLoaded = window.shadowITLoaded;
+        switchView('shadow-it');
+        if (wasLoaded && typeof loadShadowITDetections === 'function') loadShadowITDetections();
     }
 
     async function loadOoda() {

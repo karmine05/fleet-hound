@@ -3796,6 +3796,35 @@ input:focus + .slider {
     align-items: center;
 }
 
+/* Decide-phase finding counts as jump chips into Shadow IT. Sits between
+   the cycle meta and the Run button inside .ooda-pulse's flex row. */
+.ooda-decide {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex-wrap: wrap;
+}
+
+.ooda-decide-chip {
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    font-weight: var(--font-medium);
+    color: var(--text-secondary);
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: transparent;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.ooda-decide-chip:hover {
+    color: var(--text-primary);
+    border-color: var(--border-hover);
+    background: var(--bg-tertiary);
+}
+
 /* ---- overview responsive ---- */
 @media (max-width: 1180px) {
     .overview-hero {
