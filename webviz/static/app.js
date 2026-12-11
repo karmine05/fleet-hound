@@ -7527,6 +7527,9 @@ const _PIVOT_PRESETS = {
         { label: 'Same category', peers: 'category' },
         { label: 'Same vendor', peers: 'vendor' },
     ],
+    // Taxonomy hubs are launchpads: walk out to everything in the hub.
+    category: [{ label: 'Software in this category', peers: 'members' }],
+    vendor: [{ label: 'Software from this vendor', peers: 'members' }],
 };
 
 function updateGraphSelectionPivots(d) {

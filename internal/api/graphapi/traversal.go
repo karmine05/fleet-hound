@@ -27,9 +27,11 @@ import (
 const CorrelateNodeCap = 500
 
 var (
-	kindLabel = map[string]string{"host": "Host", "user": "User", "software": "Software"}
+	kindLabel = map[string]string{"host": "Host", "user": "User", "software": "Software", "category": "Category", "vendor": "Vendor"}
 	// Host nodes key on fleet_host_id (stable, unique) to match /api/graph/full ids.
-	kindKey = map[string]string{"host": "fleet_host_id", "user": "username", "software": "name"}
+	// Category/Vendor key on slug — the same key their hub ids (category_<slug>/
+	// vendor_<slug>) carry, so a hub node is a valid correlate seed.
+	kindKey = map[string]string{"host": "fleet_host_id", "user": "username", "software": "name", "category": "slug", "vendor": "slug"}
 )
 
 // resolveTypedID is _resolve_typed_id: ^(host|user|software)_(.+)$ with
@@ -318,8 +320,9 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 	// ?peers=category|vendor answers "what else is like this" for a software
 	// seed: other Software in the same Category node, or published by the
 	// same Vendor node (the same taxonomy the scope filters use). The
-	// grouping nodes are not part of the graph payload, so each peer gets a
-	// neutral link back to the seed carrying the matched slugs.
+	// grouping nodes ship as visible hubs (seed -> hub -> peer).
+	// ?peers=members answers "show me everything in this hub" for a Category
+	// or Vendor seed: the hub node plus every Software member.
 	peersBy := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("peers")))
 	if peersBy != "" {
 		switch {
@@ -327,9 +330,11 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 			h.softwarePeers(w, r, name, peersBy)
 		case kind == "host" && peersBy == "team":
 			h.hostTeamPeers(w, r, name)
+		case (kind == "category" || kind == "vendor") && peersBy == "members":
+			h.taxonomyMembers(w, r, kind, graphdb.AsString(name))
 		default:
 			httpx.Error(w, http.StatusBadRequest,
-				"peers must be category or vendor (software id) or team (host id)")
+				"peers must be category or vendor (software id), team (host id), or members (category/vendor id)")
 			return
 		}
 		return
@@ -721,6 +726,83 @@ func peersSharedSlugs(v any) []string {
 		}
 	}
 	return nil
+}
+
+// taxonomyMembers answers "show me everything in this hub" for a Category or
+// Vendor seed: the hub node plus every Software member, hub -> member links.
+// This is the launchpad half of the taxonomy hubs — the peers=category/vendor
+// clouds draw the hub, this walks out from it. The hub is serialized inline
+// (serializeGraphNode only knows Host/User/Software); members are capped like
+// the other peer clouds.
+func (h *handlers) taxonomyMembers(w http.ResponseWriter, r *http.Request, kind, slug string) {
+	ctx, db := r.Context(), h.d.DB
+	label := kindLabel[kind] // "Category" or "Vendor"
+	edge := "IN_CATEGORY"
+	if kind == "vendor" {
+		edge = "PUBLISHED_BY"
+	}
+	hubRecs, err := db.Run(ctx, fmt.Sprintf("MATCH (n:%s {slug: $slug}) RETURN n LIMIT 1", label),
+		map[string]any{"slug": slug})
+	if err != nil {
+		h.log().Error("taxonomy members hub query failed", "err", err)
+		httpx.Error(w, http.StatusInternalServerError, "Correlate query failed")
+		return
+	}
+	hubID := kind + "_" + slug
+	if len(hubRecs) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "links": []any{}, "truncated": false})
+		return
+	}
+	hubRaw, _ := hubRecs[0].Get("n")
+	hubN, _ := asNode(hubRaw)
+	props, _ := graphdb.Value(hubN).(map[string]any)
+	hubName := slug
+	details := slug + " · " + kind + " hub"
+	hubNode := map[string]any{"id": hubID, "name": hubName, "type": kind, "details": details}
+	if kind == "category" {
+		if nm := graphdb.AsString(props["name"]); nm != "" {
+			hubName = nm
+			hubNode["name"] = nm
+			hubNode["details"] = nm + " · category hub"
+		}
+		if b := graphdb.AsString(props["bucket"]); b != "" {
+			hubNode["bucket"] = b
+		}
+		if p := graphdb.AsString(props["parent"]); p != "" {
+			hubNode["parent"] = p
+		}
+	}
+
+	memberRecs, err := db.Run(ctx, fmt.Sprintf(
+		"MATCH (s:Software)-[:%s]->(n:%s {slug: $slug}) RETURN s AS member LIMIT %d",
+		edge, label, maxPeersPerQuery+1), map[string]any{"slug": slug})
+	if err != nil {
+		h.log().Error("taxonomy members query failed", "err", err)
+		httpx.Error(w, http.StatusInternalServerError, "Correlate query failed")
+		return
+	}
+	truncated := len(memberRecs) > maxPeersPerQuery
+	if truncated {
+		memberRecs = memberRecs[:maxPeersPerQuery]
+	}
+	nodes := []any{hubNode}
+	links := []any{}
+	seen := map[string]bool{hubID: true}
+	for _, mr := range memberRecs {
+		raw, _ := mr.Get("member")
+		obj := serializeGraphNode(raw)
+		if obj == nil {
+			continue
+		}
+		id, _ := obj["id"].(string)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		nodes = append(nodes, obj)
+		links = append(links, map[string]any{"source": hubID, "target": id, "type": kind})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "truncated": truncated})
 }
 
 // hostTeamPeers answers "same team" for a host seed: every other Host
