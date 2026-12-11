@@ -1217,6 +1217,18 @@ function showGraphSelection(d) {
     card.dataset.nodeType = d.type;
     updateGraphSelectionPivots(d);
     _syncPinButton();
+    _syncAuthorizeButton(d);
+}
+
+// _syncAuthorizeButton shows the Authorize action only for software the
+// Shadow-IT flag map currently flags — authorizing an unflagged title is
+// noise, and the action exists to clear the flag the card just showed.
+// (If the flag fetch resolves after a selection, the ring still repaints;
+// the button appears on the next selection.)
+function _syncAuthorizeButton(d) {
+    const btn = document.getElementById('graph-selection-authorize');
+    if (!btn) return;
+    btn.hidden = !(d && d.type === 'software' && _shadowFlagMap && _shadowFlagMap.has(d.name));
 }
 
 // _ENRICH_SOURCE_LABELS maps categorization_source values to display names.
@@ -4122,7 +4134,7 @@ function renderShadowComposition(data) {
 function softwareTitle(detection) {            return detection.display_name || detection.software_name || '';
 }
 
-async function authorizeSoftware(softwareName, displayName) {
+async function authorizeSoftware(softwareName, displayName, onAuthorized) {
     const title = displayName || softwareName;
     if (!confirm(`Authorize "${title}"?\nIt will be whitelisted and excluded from future scans.`)) return;
 
@@ -4137,6 +4149,11 @@ async function authorizeSoftware(softwareName, displayName) {
             closeDetectionDetails();
             loadShadowITDetections();
             showStatus(`${title} authorized`);
+            // Optional post-success hook (the graph inspector uses it to drop
+            // the Shadow-IT flag in place); Shadow IT callers pass nothing.
+            if (onAuthorized) {
+                try { onAuthorized(); } catch (e) { console.warn('authorize hook:', e); }
+            }
         } else {
             alert('Error: ' + result.error);
         }
@@ -7075,6 +7092,20 @@ document.addEventListener('DOMContentLoaded', function () {
     _renderGraphTrail();
     const pinBtn = document.getElementById('graph-selection-pin');
     if (pinBtn) pinBtn.addEventListener('click', () => togglePin(_graphSelected));
+    const authBtn = document.getElementById('graph-selection-authorize');
+    if (authBtn) authBtn.addEventListener('click', () => {
+        const d = _graphSelected;
+        if (!d || d.type !== 'software') return;
+        authorizeSoftware(d.name, d.display_name || d.name, () => {
+            // Invalidate the cached flag map so the refetch drops the flag,
+            // then repaint in place: rings repaint when the fetch resolves,
+            // the card re-renders (and hides the button) after.
+            _shadowFlagPromise = null;
+            ensureShadowFlags().then(() => {
+                if (_graphSelected) showGraphSelection(_graphSelected);
+            });
+        });
+    });
     _initRelationshipUI();
 
     // First visit lands on the Command Deck; returning operators get
