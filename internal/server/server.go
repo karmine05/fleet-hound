@@ -97,6 +97,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/meta", s.handleMeta)
 	m.HandleFunc("GET /api/health", s.handleHealth)
 	m.Handle("POST /api/authorize-software", httpx.Handle(s.cfg.DebugErrorDetails, s.handleAuthorizeSoftware))
+	m.HandleFunc("GET /api/audit", s.handleAudit)
 	m.HandleFunc("GET /{$}", s.handleIndex)
 	m.HandleFunc("GET /static/{path...}", s.handleStatic)
 

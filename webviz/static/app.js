@@ -6803,9 +6803,10 @@ function _wireExtensionsUI() {
             getJSON('/api/snapshots?limit=8'),
             getJSON('/api/graph/full?sample=120', 30000),
             getJSON('/api/ooda/status', 15000),
+            getJSON('/api/audit?limit=60'),
         ]);
 
-        const [metaR, shadowR, extR, snapR, graphR, oodaR] = results;
+        const [metaR, shadowR, extR, snapR, graphR, oodaR, auditR] = results;
 
         // ---- meta / header ----
         if (metaR.status === 'fulfilled' && metaR.value && typeof metaR.value.hosts === 'number') {
@@ -6910,6 +6911,39 @@ function _wireExtensionsUI() {
             const meta = $('ooda-meta');
             if (meta) meta.textContent = 'Autonomy status unavailable.';
         }
+
+        // ---- recent operator actions ----
+        if (auditR.status === 'fulfilled' && auditR.value) renderAuditStrip(auditR.value.entries || []);
+        else $('ov-audit').hidden = true;
+    }
+
+    // renderAuditStrip paints the newest operator/remediation actions as
+    // chips: AUTHORIZE, extension_uninstall, worker triggers, backups. The
+    // server already skips OODA_CYCLE telemetry (it has the Autonomy
+    // section), so this just renders what comes back.
+    function renderAuditStrip(entries) {
+        const strip = $('ov-audit');
+        const list = $('ov-audit-list');
+        if (!strip || !list) return;
+        const items = (entries || []).slice(0, 5);
+        list.textContent = '';
+        if (!items.length) { strip.hidden = true; return; }
+        for (const e of items) {
+            const chip = document.createElement('span');
+            chip.className = 'audit-chip';
+            const act = document.createElement('strong');
+            act.textContent = e.action;
+            chip.appendChild(act);
+            const det = document.createElement('span');
+            det.className = 'audit-chip-details';
+            det.textContent = e.details;
+            chip.appendChild(det);
+            const when = document.createElement('time');
+            when.textContent = _timeAgo(Date.parse(e.ts) || 0);
+            chip.appendChild(when);
+            list.appendChild(chip);
+        }
+        strip.hidden = false;
     }
 
     // ---- lifecycle ----

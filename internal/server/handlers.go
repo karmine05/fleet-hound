@@ -2,10 +2,12 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -203,4 +205,88 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, name string, 
 		h.Set("Expires", time.Now().UTC().Format(http.TimeFormat))
 	}
 	http.ServeContent(w, r, base, st.ModTime(), f)
+}
+
+// handleAudit serves the tail of the operator audit log (config/audit.log)
+// as JSON, newest first: "<utc> - <ACTION> - <details>" lines. Read-only and
+// additive; the limit is clamped so the response stays small.
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	limit := 20
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			limit = n
+		}
+	}
+	limit = max(limit, 1)
+	limit = min(limit, 200)
+	entries, err := readAuditTail(s.cfg.AuditFile, limit, auditReadCap, true)
+	if err != nil {
+		if os.IsNotExist(err) {
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{"entries": []auditEntry{}})
+			return
+		}
+		httpx.Error(w, http.StatusInternalServerError, "audit log unreadable")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+// auditReadCap bounds how much of audit.log is read: the file is
+// append-only and grows with OODA cycle telemetry, but the tail is all the
+// UI ever needs.
+const auditReadCap int64 = 1 << 20 // 1 MiB
+
+type auditEntry struct {
+	Ts      string `json:"ts"`
+	Action  string `json:"action"`
+	Details string `json:"details"`
+}
+
+// readAuditTail returns the newest `limit` parsable audit entries, newest
+// first. Each line is "<utc> - <ACTION> - <details>"; when the file exceeds
+// capBytes only its tail is read and the first (likely partial) line is
+// skipped, so a mid-line cut never yields a truncated entry. When
+// skipCycles is set, OODA_CYCLE telemetry rows are ignored — they have
+// their own surface (/api/ooda/cycles) and would otherwise crowd out the
+// sparse operator actions this tail exists for.
+func readAuditTail(path string, limit int, capBytes int64, skipCycles bool) ([]auditEntry, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	var rd io.Reader = f
+	skipFirst := false
+	if st.Size() > capBytes {
+		rd = io.NewSectionReader(f, st.Size()-capBytes, capBytes)
+		skipFirst = true
+	}
+	data, err := io.ReadAll(rd)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(string(data), "\n")
+	if skipFirst && len(lines) > 0 {
+		lines = lines[1:]
+	}
+	out := make([]auditEntry, 0, limit)
+	for i := len(lines) - 1; i >= 0 && len(out) < limit; i-- {
+		line := strings.TrimRight(lines[i], "\r")
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, " - ", 3)
+		if len(parts) < 3 {
+			continue // malformed line
+		}
+		if skipCycles && parts[1] == "OODA_CYCLE" {
+			continue
+		}
+		out = append(out, auditEntry{Ts: parts[0], Action: parts[1], Details: parts[2]})
+	}
+	return out, nil
 }
