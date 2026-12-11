@@ -6856,9 +6856,10 @@ function _wireExtensionsUI() {
             getJSON('/api/graph/full?sample=120', 30000),
             getJSON('/api/ooda/status', 15000),
             getJSON('/api/audit?limit=60'),
+            getJSON('/api/ooda/cycles?limit=24', 15000),
         ]);
 
-        const [metaR, shadowR, extR, snapR, graphR, oodaR, auditR] = results;
+        const [metaR, shadowR, extR, snapR, graphR, oodaR, auditR, cyclesR] = results;
 
         // ---- meta / header ----
         if (metaR.status === 'fulfilled' && metaR.value && typeof metaR.value.hosts === 'number') {
@@ -6967,6 +6968,49 @@ function _wireExtensionsUI() {
         // ---- recent operator actions ----
         if (auditR.status === 'fulfilled' && auditR.value) renderAuditStrip(auditR.value.entries || []);
         else $('ov-audit').hidden = true;
+
+        // ---- autonomy trend ----
+        if (cyclesR.status === 'fulfilled') renderOodaTrend(cyclesR.value);
+        else $('ooda-trend').hidden = true;
+    }
+
+    // renderOodaTrend draws the shadow-IT findings count per OODA cycle as
+    // a sparkline: is risk rising or falling? Oldest-first polyline over the
+    // recent window with the latest value dotted; hidden until two cycles
+    // exist (a single point is not a trend).
+    function renderOodaTrend(cycles) {
+        const wrap = $('ooda-trend');
+        const svg = $('ooda-trend-svg');
+        const label = $('ooda-trend-label');
+        if (!wrap || !svg || !label) return;
+        const rows = (Array.isArray(cycles) ? cycles : []).slice().reverse();
+        const vals = rows.map((c) => Number((c && c.findings_summary && c.findings_summary.shadow_it_count) || 0));
+        if (vals.length < 2) { wrap.hidden = true; return; }
+        const W = 120, H = 26, P = 3;
+        const max = Math.max(1, ...vals);
+        const step = (W - 2 * P) / (vals.length - 1);
+        const pts = vals.map((v, i) => [P + i * step, H - P - (v / max) * (H - 2 * P)]);
+        const NS = 'http://www.w3.org/2000/svg';
+        svg.textContent = '';
+        const line = document.createElementNS(NS, 'polyline');
+        line.setAttribute('points', pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
+        line.setAttribute('fill', 'none');
+        line.setAttribute('stroke', 'var(--accent)');
+        line.setAttribute('stroke-width', '1.5');
+        svg.appendChild(line);
+        const last = pts[pts.length - 1];
+        const dot = document.createElementNS(NS, 'circle');
+        dot.setAttribute('cx', last[0].toFixed(1));
+        dot.setAttribute('cy', last[1].toFixed(1));
+        dot.setAttribute('r', '2');
+        dot.setAttribute('fill', 'var(--accent)');
+        svg.appendChild(dot);
+        const first = vals[0];
+        const now = vals[vals.length - 1];
+        const delta = now - first;
+        label.textContent = 'shadow findings ' + first + ' → ' + now +
+            (delta === 0 ? ' · flat' : delta > 0 ? ' · +' + delta : ' · ' + delta);
+        wrap.hidden = false;
     }
 
     // renderAuditStrip paints the newest operator/remediation actions as

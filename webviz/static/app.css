@@ -4133,6 +4133,26 @@ input:focus + .slider {
     align-items: center;
 }
 
+/* Shadow-IT findings-per-cycle sparkline in the Autonomy strip. */
+.ooda-trend {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+}
+
+.ooda-trend[hidden] { display: none; }
+
+.ooda-trend svg { display: block; overflow: visible; }
+
+.ooda-trend-label {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+}
+
 /* Decide-phase finding counts as jump chips into Shadow IT. Sits between
    the cycle meta and the Run button inside .ooda-pulse's flex row. */
 .ooda-decide {
