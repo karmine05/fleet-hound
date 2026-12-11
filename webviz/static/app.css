@@ -703,6 +703,23 @@ textarea {
     display: inline-block;
 }
 
+/* Edge-legend swatches: solid line = identity uses, dashed = installed on. */
+.legend-line {
+    display: inline-block;
+    width: 14px;
+    height: 2px;
+    border-radius: 1px;
+}
+.legend-line--install {
+    height: 0;
+    border-radius: 0;
+    border-top: 2px dashed var(--type-software);
+}
+@media (max-width: 700px) {
+    /* Phones keep the node dots; the edge swatches crowd the pill. */
+    .legend-edge { display: none; }
+}
+
 .graph-zoom {
     display: flex;
     gap: 1px;
@@ -4167,6 +4184,7 @@ html.theme-fade .modal-panel {
     font-weight: var(--font-semibold);
 }
 .relationship-chip-hop { color: var(--accent); }
+.relationship-chip-shared { color: var(--success, var(--accent)); }
 .relationship-chip-none { color: var(--text-tertiary); font-style: italic; }
 .relationship-unresolved {
     flex-basis: 100%;

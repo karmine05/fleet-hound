@@ -827,15 +827,26 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
         .domain([...new Set(nodesToRender.filter((n) => n.bucket).map((n) => n.bucket))].sort())
         .range(d3.schemeTableau10.concat(d3.schemeSet3));
 
+    // Edge typing: identity edges are solid teal, install edges are dashed
+    // slate, anything else (has_label, …) stays neutral. Presentation only —
+    // the payload is untouched, and CSS classes (highlight/dim) still win.
+    const linkStroke = (d) => d.type === 'uses' ? typeUser
+        : d.type === 'installed' ? typeSoftware : textTertiary;
+    const linkDash = (d) => d.type === 'installed' ? '4 3' : null;
+    const linkWidth = (d) => d.type === 'uses' ? 1.2 : 0.9;
+    const linkOpacity = (d) => d.type === 'uses' ? 0.22
+        : d.type === 'installed' ? 0.14 : 0.10;
+
     const link = root.append("g")
         .attr("class", "links")
         .selectAll("line")
         .data(data.links)
         .enter().append("line")
         .attr("class", "link")
-        .attr("stroke", d => d.type === 'uses' ? typeUser : textTertiary)
-        .attr("stroke-width", d => d.type === 'uses' ? 1.2 : 0.9)
-        .attr("stroke-opacity", d => d.type === 'uses' ? 0.22 : 0.10);
+        .attr("stroke", linkStroke)
+        .attr("stroke-dasharray", linkDash)
+        .attr("stroke-width", linkWidth)
+        .attr("stroke-opacity", linkOpacity);
 
     const node = root.append("g")
         .attr("class", "nodes")
@@ -963,8 +974,8 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     function clearGraphHover() {
         node.style('opacity', null);
         graphLabels.style('opacity', null);
-        link.attr('stroke-opacity', d => d.type === 'uses' ? 0.22 : 0.10);
-        link.attr('stroke-width', d => d.type === 'uses' ? 1.2 : 0.9);
+        link.attr('stroke-opacity', linkOpacity);
+        link.attr('stroke-width', linkWidth);
         HOUND.tooltip.hide();
     }
 
@@ -4054,16 +4065,21 @@ async function _runPathfinder(a, b) {
 // links so the highlight is unaffected by base-link CSS lifecycle,
 // theme-overrides, or cluster-mode renders. Tick handler keeps the
 // overlay aligned with the moving simulation. See debug/pathfinder-broken.md.
-function _animatePath(data) {
+function _animatePath(data, opts) {
     _clearPathHighlights();
     const orderedIds = (data.ordered_ids || []).slice();
     if (orderedIds.length < 2) return;
     const orderedSet = new Set(orderedIds);
 
     // Backdrop: dim everything off-path so the overlay reads clearly.
-    d3.selectAll('#graph .node').classed('dim', d => !orderedSet.has(d.id));
-    d3.selectAll('#graph .node-label').classed('dim', d => !orderedSet.has(d.id));
-    d3.selectAll('#graph .link').classed('dim', true);
+    // Relationship pair views with shared neighbours opt out: the shared
+    // set IS the answer there, dimming it would hide the point.
+    const noDim = !!(opts && opts.noDim);
+    if (!noDim) {
+        d3.selectAll('#graph .node').classed('dim', d => !orderedSet.has(d.id));
+        d3.selectAll('#graph .node-label').classed('dim', d => !orderedSet.has(d.id));
+        d3.selectAll('#graph .link').classed('dim', true);
+    }
     // Mark ALL path nodes (including intermediate hops) with path-pick
     // so the entire chain glows red, not just the picked endpoints.
     d3.selectAll('#graph .node').classed('path-pick', d => orderedSet.has(d.id));
@@ -6828,6 +6844,9 @@ function _renderRelationshipModal(data) {
         summaryEl.appendChild(_relChip(`avg ${s.avg_hops} hops`));
         summaryEl.appendChild(_relChip(`deepest ${s.max_path_hops} hops`));
     }
+    if (s.shared_nodes) {
+        summaryEl.appendChild(_relChip(`${s.shared_nodes} shared nodes`, 'relationship-chip-shared'));
+    }
     summaryEl.appendChild(_relChip(`${(data.nodes || []).length} nodes · ${(data.links || []).length} edges`));
     const unresolved = s.unresolved || [];
     if (unresolved.length) {
@@ -6870,12 +6889,18 @@ function _renderRelationshipModal(data) {
         row.appendChild(chain);
 
         if (pair.found) {
+            const shared = pair.shared_ids || [];
+            if (shared.length) {
+                row.appendChild(_relChip(`${shared.length} shared${pair.shared_truncated ? '+' : ''}`, 'relationship-chip-shared'));
+            }
             row.appendChild(_relChip(`${pair.hops} hop${pair.hops === 1 ? '' : 's'}`, 'relationship-chip-hop'));
             const view = document.createElement('button');
             view.type = 'button';
             view.className = 'btn btn-ghost btn-sm';
             view.textContent = 'View';
-            view.title = 'Render this path in the graph and highlight it';
+            view.title = shared.length
+                ? 'Render this pair and everything it shares in the graph'
+                : 'Render this path in the graph and highlight it';
             view.addEventListener('click', () => _viewRelationshipPair(idx));
             row.appendChild(view);
         } else {
@@ -6922,7 +6947,8 @@ function _viewRelationshipSubgraph(nodes, links, label, pair) {
     // a pinned built-in account must survive the global hide toggle.
     renderGraph(currentData, true, true);
     if (pair && pair.ordered_ids && pair.ordered_ids.length > 1) {
-        _animatePath({ ordered_ids: pair.ordered_ids });
+        _animatePath({ ordered_ids: pair.ordered_ids },
+            { noDim: (pair.shared_ids || []).length > 0 });
         _pathStatus(`Relationship: ${pair.hops} hop${pair.hops === 1 ? '' : 's'} — ${_relName(pair.from)} ↔ ${_relName(pair.to)}`);
     } else {
         _pathStatus(null);
