@@ -7926,11 +7926,20 @@ function _initRelationshipUI() {
 // Expanding a node or pivoting to its neighbours pushes the state being
 // left onto a trail; the breadcrumb bar walks back through it. A fresh
 // full-graph load (scope change, Refresh) resets the trail.
-let _graphTrail = [];        // [{label, data}] states we can return to
+// ========================================
+// History semantics (B4): the trail is a cursor over one history. Going
+// back (crumb click or Back button) moves the on-screen state — and every
+// state deeper than the destination — onto _graphTrailForward, so Forward
+// (button or Alt+→) can walk them again. A fresh exploration (_pushGraphTrail)
+// or a full reload (_resetGraphTrail) drops the forward branch, like a
+// browser discarding forward history after a new navigation.
+let _graphTrail = [];        // [{label, data}] states behind the cursor
+let _graphTrailForward = []; // [{label, data}] states ahead of the cursor
 let _graphTrailLabel = '';   // label of the state on screen ('' = full graph)
 
 function _pushGraphTrail(nextLabel) {
     if (!currentData || !currentData.nodes) return;
+    _graphTrailForward = []; // new branch — forward history is discarded
     _graphTrail.push({ label: _graphTrailLabel || 'Full graph', data: currentData });
     if (_graphTrail.length > 25) _graphTrail.shift();
     _graphTrailLabel = nextLabel;
@@ -7939,6 +7948,7 @@ function _pushGraphTrail(nextLabel) {
 
 function _resetGraphTrail() {
     _graphTrail = [];
+    _graphTrailForward = [];
     _graphTrailLabel = '';
     _renderGraphTrail();
 }
@@ -7947,15 +7957,29 @@ function _renderGraphTrail() {
     const bar = document.getElementById('graph-trail');
     if (!bar) return;
     bar.textContent = '';
-    if (!_graphTrail.length) { bar.hidden = true; return; }
+    if (!_graphTrail.length && !_graphTrailForward.length) { bar.hidden = true; return; }
     bar.hidden = false;
+    // Back / Forward nav buttons first, then the past-state crumbs.
+    const navBtn = (glyph, label, disabled, onClick) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'graph-trail-nav';
+        b.textContent = glyph;
+        b.title = label;
+        b.setAttribute('aria-label', label);
+        b.disabled = disabled;
+        b.addEventListener('click', onClick);
+        return b;
+    };
+    bar.appendChild(navBtn('←', 'Back (Alt+←)', !_graphTrail.length,
+        () => _restoreGraphTrail(_graphTrail.length - 1)));
+    bar.appendChild(navBtn('→', 'Forward (Alt+→)', !_graphTrailForward.length,
+        _goGraphForward));
     _graphTrail.forEach((state, i) => {
-        if (i > 0) {
-            const sep = document.createElement('span');
-            sep.className = 'graph-trail-sep';
-            sep.textContent = '›';
-            bar.appendChild(sep);
-        }
+        const sep = document.createElement('span');
+        sep.className = 'graph-trail-sep';
+        sep.textContent = '›';
+        bar.appendChild(sep);
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'graph-trail-crumb';
@@ -7979,6 +8003,13 @@ function _renderGraphTrail() {
 function _restoreGraphTrail(index) {
     const state = _graphTrail[index];
     if (!state) return;
+    // Everything deeper than the destination — the truncated crumbs plus the
+    // state on screen — becomes the forward stack, nearest-first, ahead of
+    // whatever was already ahead of the cursor (multi-step backs must not
+    // clobber states already in the forward stack).
+    _graphTrailForward = _graphTrail.slice(index + 1)
+        .concat([{ label: _graphTrailLabel, data: currentData }])
+        .concat(_graphTrailForward);
     _graphTrail = _graphTrail.slice(0, index);
     _graphTrailLabel = state.label === 'Full graph' ? '' : state.label;
     currentData = state.data;
@@ -7986,6 +8017,31 @@ function _restoreGraphTrail(index) {
     _renderGraphTrail();
     showStatus('Returned to ' + (state.label || 'full graph'));
 }
+
+function _goGraphForward() {
+    if (!_graphTrailForward.length) return;
+    const next = _graphTrailForward.shift();
+    _graphTrail.push({ label: _graphTrailLabel || 'Full graph', data: currentData });
+    if (_graphTrail.length > 25) _graphTrail.shift();
+    _graphTrailLabel = next.label === 'Full graph' ? '' : next.label;
+    currentData = next.data;
+    renderGraph(currentData);
+    _renderGraphTrail();
+    showStatus('Forward to ' + (next.label || 'full graph'));
+}
+
+// Alt+← / Alt+→ walk the trail (bare arrows stay free for the canvas).
+document.addEventListener('keydown', (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (!_isGraphViewActive()) return;
+    e.preventDefault();
+    if (e.key === 'ArrowLeft') {
+        if (_graphTrail.length) _restoreGraphTrail(_graphTrail.length - 1);
+    } else {
+        _goGraphForward();
+    }
+});
 
 // ========================================
 // PIVOT PRESETS — omnidirectional exploration

@@ -4320,6 +4320,29 @@ html.theme-fade .modal-panel {
     padding: 0;
 }
 .graph-trail-crumb:hover { text-decoration: underline; }
+.graph-trail-nav {
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    cursor: pointer;
+    font: inherit;
+    line-height: 1;
+    padding: 2px 6px;
+}
+.graph-trail-nav:hover:not(:disabled) {
+    color: var(--text-primary);
+    border-color: var(--border-hover);
+    background: var(--bg-tertiary);
+}
+.graph-trail-nav:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+.graph-trail-nav:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
 .graph-trail-sep { color: var(--text-tertiary); }
 .graph-trail-current {
     color: var(--text-primary);
