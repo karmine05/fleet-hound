@@ -1,8 +1,11 @@
 package graphapi
 
 import (
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -788,6 +791,93 @@ func corrExpandParams(frontier, seen []any, budget int, scopeParams map[string]a
 		params[k] = v
 	}
 	return params
+}
+
+// adoptionTimeline answers A3's adoption sparkline: how many hosts carried
+// one software title across the snapshot history. Snapshots are sampled
+// evenly (oldest and newest included); each sampled file is scanned once
+// for INSTALLED_ON edges touching the title, counting distinct hosts.
+// Read-only and on demand — no pre-aggregation, no new state.
+func (h *handlers) adoptionTimeline(w http.ResponseWriter, r *http.Request) error {
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" || name == "all" {
+		httpx.Error(w, http.StatusBadRequest, "name is required")
+		return nil
+	}
+	points := httpx.Clamp(int(httpx.ArgInt(r, "points", 24)), 4, 64)
+	items, err := snapshot.ListSnapshots(h.d.Cfg.SnapshotDir)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"name": name, "points": []any{}, "sampled": 0, "snapshots_total": 0,
+		})
+		return nil
+	}
+	// items are newest-first; sample evenly including both ends. When more
+	// points are asked for than snapshots exist, every snapshot is used.
+	n := len(items)
+	idxs := make([]int, 0, points)
+	for i := 0; i < points; i++ {
+		idx := int(float64(i) * float64(n-1) / float64(points-1))
+		if idx >= n {
+			idx = n - 1
+		}
+		if len(idxs) == 0 || idx != idxs[len(idxs)-1] {
+			idxs = append(idxs, idx)
+		}
+	}
+	prefix := "software_" + name
+	pts := make([]map[string]any, 0, len(idxs))
+	for _, idx := range idxs {
+		path, _ := items[idx]["path"].(string)
+		hosts, serr := countSnapshotHosts(path, prefix)
+		if serr != nil {
+			return serr
+		}
+		pts = append(pts, map[string]any{"ts": items[idx]["ts"], "hosts": hosts})
+	}
+	slices.Reverse(pts) // chronological for the sparkline
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"name": name, "points": pts, "sampled": len(pts), "snapshots_total": n,
+	})
+	return nil
+}
+
+// countSnapshotHosts scans one snapshot for INSTALLED_ON edges from the
+// software id and returns the number of distinct hosts carrying it.
+func countSnapshotHosts(path, softwareID string) (int, error) {
+	f, err := os.Open(path) // #nosec G304 -- path comes from a glob of SnapshotDir
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return 0, err
+	}
+	defer gz.Close()
+	dec := json.NewDecoder(gz)
+	seen := map[string]struct{}{}
+	for {
+		var row struct {
+			Type  string `json:"type"`
+			Label string `json:"label"`
+			From  string `json:"from"`
+			To    string `json:"to"`
+		}
+		if derr := dec.Decode(&row); derr != nil {
+			if derr == io.EOF {
+				break
+			}
+			return 0, derr
+		}
+		if row.Type == "edge" && row.Label == "INSTALLED_ON" && row.From == softwareID {
+			seen[row.To] = struct{}{}
+		}
+	}
+	return len(seen), nil
 }
 
 // snapshots replaces list_snapshots_route (/api/snapshots).

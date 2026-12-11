@@ -3996,6 +3996,11 @@ function showDetectionDetails(detection) {
             <div class="detail-label">First / Last Seen</div>
             <div class="detail-value">${escapeHtml((_fmtSeen(detection.first_seen) || '—') + ' → ' + (_fmtSeen(detection.last_seen) || '—'))}</div>
         </div>` : ''}
+        ${graphId.startsWith('software_') ? `
+        <div class="detail-row">
+            <div class="detail-label">Adoption</div>
+            <div class="detail-value" id="detection-adoption">Loading…</div>
+        </div>` : ''}
         ${(detection.channels && detection.channels.length) ? `
         <div class="detail-row">
             <div class="detail-label">Channels</div>
@@ -4054,8 +4059,54 @@ function showDetectionDetails(detection) {
             setTimeout(() => _jumpToCorrelation(graphId), 60);
         };
     }
+    if (graphId.startsWith('software_')) {
+        _loadAdoptionSparkline(detection.software_name);
+    }
 
     modal.classList.add('visible');
+}
+
+// A3's adoption sparkline: hosts carrying this title across evenly-sampled
+// snapshots, drawn as a plain SVG line (no D3 needed for 24 points).
+function _loadAdoptionSparkline(name) {
+    const el = document.getElementById('detection-adoption');
+    if (!el) return;
+    _fetchJSONOrThrow(`/api/snapshots/adoption?name=${encodeURIComponent(name)}&points=24`)
+        .then((data) => {
+            if (!el.isConnected) return; // modal reopened for another detection
+            _renderAdoptionSparkline(el, data);
+        })
+        .catch(() => {
+            if (el.isConnected) el.textContent = 'Adoption history unavailable';
+        });
+}
+
+function _renderAdoptionSparkline(el, data) {
+    const pts = (data && data.points) || [];
+    if (pts.length < 2) {
+        el.textContent = 'Not enough snapshot history';
+        return;
+    }
+    const maxV = Math.max(1, ...pts.map((p) => Number(p.hosts) || 0));
+    const W = 240, H = 40, PAD = 3;
+    const xs = (i) => PAD + (i * (W - 2 * PAD)) / (pts.length - 1);
+    const ys = (v) => H - PAD - ((Number(v) || 0) * (H - 2 * PAD)) / maxV;
+    const line = pts.map((p, i) => `${xs(i).toFixed(1)},${ys(p.hosts).toFixed(1)}`).join(' ');
+    const first = Number(pts[0].hosts) || 0;
+    const last = Number(pts[pts.length - 1].hosts) || 0;
+    const delta = last - first;
+    el.innerHTML = `
+        <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img"
+             aria-label="Hosts carrying this software across ${pts.length} sampled snapshots">
+            <polygon points="${xs(0).toFixed(1)},${H - PAD} ${line} ${xs(pts.length - 1).toFixed(1)},${H - PAD}"
+                     fill="var(--accent-muted)" opacity="0.5"></polygon>
+            <polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="1.5"></polyline>
+            <circle cx="${xs(pts.length - 1).toFixed(1)}" cy="${ys(last).toFixed(1)}" r="2.5" fill="var(--accent)"></circle>
+        </svg>
+        <span style="margin-left: var(--space-2); font-size: var(--text-xs); color: var(--text-secondary);">
+            ${first} → ${last} host${last === 1 ? '' : 's'} (${delta >= 0 ? '+' : ''}${delta}) ·
+            ${data.sampled} of ${data.snapshots_total} snapshots
+        </span>`;
 }
 
 function closeDetectionDetails(event) {

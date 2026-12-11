@@ -32,6 +32,7 @@ func Register(mux *http.ServeMux, d *app.Deps) {
 	mux.HandleFunc("GET /api/relationships/paths", h.relationships)
 	mux.HandleFunc("GET /api/correlate", h.correlate)
 	mux.Handle("GET /api/snapshots", httpx.Handle(dbg, h.snapshots))
+	mux.Handle("GET /api/snapshots/adoption", httpx.Handle(dbg, h.adoptionTimeline))
 	mux.HandleFunc("GET /api/diff", h.diff)
 }
 
