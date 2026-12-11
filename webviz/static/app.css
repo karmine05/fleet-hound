@@ -4112,6 +4112,35 @@ html.theme-fade .modal-panel {
     white-space: nowrap;
 }
 .pin-chip-go:hover { color: var(--accent); }
+
+/* Right-click node context menu (B3): presets + pin + copy. */
+.node-ctx-menu {
+    position: fixed;
+    z-index: 400;
+    min-width: 170px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.node-ctx-menu button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    padding: 6px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.node-ctx-menu button:hover { background: var(--bg-tertiary); color: var(--accent); }
+.node-ctx-sep { height: 1px; margin: 3px 2px; background: var(--border-primary); }
 .pin-chip-x {
     background: none;
     border: none;

@@ -883,6 +883,10 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
                 selectGraphNode(d);
             }
         })
+        .on("contextmenu", (event, d) => {
+            event.preventDefault();
+            _openNodeCtxMenu(event, d);
+        })
         .call(d3.drag()
             .on("start", dragstarted)
             .on("drag", dragged)
@@ -6582,6 +6586,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomGraphBy(1.35); }
         else if (e.key === '-') { e.preventDefault(); zoomGraphBy(1 / 1.35); }
         else if (e.key === '0') { e.preventDefault(); fitGraph(); }
+        else if (e.key === 'p' || e.key === 'P') { e.preventDefault(); togglePin(_graphSelected); }
     });
 
     const copyBtn = document.getElementById('graph-selection-copy');
@@ -6941,6 +6946,69 @@ function _syncPinButton() {
     const pinned = _getPins().some((p) => p.id === _graphSelected.id);
     btn.textContent = pinned ? 'Unpin' : 'Pin';
 }
+
+// ========================================
+// NODE CONTEXT MENU — right-click = Explore around / pin / copy
+// ========================================
+// B3's "right-click on the canvas opens Explore around". The menu
+// reuses the inspector's presets verbatim, plus Pin/Unpin and Copy ID.
+let _nodeCtxMenu = null;
+
+function _closeNodeCtxMenu() {
+    if (_nodeCtxMenu) { _nodeCtxMenu.remove(); _nodeCtxMenu = null; }
+}
+
+function _openNodeCtxMenu(event, d) {
+    _closeNodeCtxMenu();
+    const menu = document.createElement('div');
+    menu.className = 'node-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    ( _PIVOT_PRESETS[d.type] || []).forEach((preset) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.setAttribute('role', 'menuitem');
+        b.textContent = preset.label;
+        b.addEventListener('click', () => { _closeNodeCtxMenu(); pivotGraph(d, preset); });
+        menu.appendChild(b);
+    });
+    const sep = () => {
+        const s = document.createElement('div');
+        s.className = 'node-ctx-sep';
+        menu.appendChild(s);
+    };
+    if (menu.children.length) sep();
+    const pinB = document.createElement('button');
+    pinB.type = 'button';
+    pinB.setAttribute('role', 'menuitem');
+    pinB.textContent = _getPins().some((p) => p.id === d.id) ? 'Unpin' : 'Pin';
+    pinB.addEventListener('click', () => { _closeNodeCtxMenu(); togglePin(d); });
+    menu.appendChild(pinB);
+    const copyB = document.createElement('button');
+    copyB.type = 'button';
+    copyB.setAttribute('role', 'menuitem');
+    copyB.textContent = 'Copy node ID';
+    copyB.addEventListener('click', () => {
+        _closeNodeCtxMenu();
+        navigator.clipboard.writeText(d.id)
+            .then(() => HOUND.toast('Node ID copied', { type: 'success', duration: 1800 }))
+            .catch(() => HOUND.toast('Copy failed — clipboard blocked', { duration: 1800 }));
+    });
+    menu.appendChild(copyB);
+    document.body.appendChild(menu);
+    const pad = 8;
+    const w = menu.offsetWidth || 180;
+    const h = menu.offsetHeight || 200;
+    menu.style.left = Math.min(event.clientX, window.innerWidth - w - pad) + 'px';
+    menu.style.top = Math.min(event.clientY, window.innerHeight - h - pad) + 'px';
+    _nodeCtxMenu = menu;
+}
+
+document.addEventListener('click', (e) => {
+    if (_nodeCtxMenu && !_nodeCtxMenu.contains(e.target)) _closeNodeCtxMenu();
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') _closeNodeCtxMenu();
+});
 
 // ========================================
 // RELATIONSHIPS — pairwise paths between pinned nodes
