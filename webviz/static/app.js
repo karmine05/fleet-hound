@@ -503,6 +503,18 @@ function setSearchMode(mode) {
     if (searchTerm) searchNodes();
 }
 
+// _syncSearchModeButtons mirrors searchMode/caseSensitive onto the toggle
+// buttons after a scope restore or clear (the setters above re-search, which
+// a restore must not do mid-apply).
+function _syncSearchModeButtons() {
+    const w = document.getElementById('mode-wildcard');
+    const x = document.getElementById('mode-exact');
+    const c = document.getElementById('toggle-case');
+    if (w) w.classList.toggle('active', searchMode === 'wildcard');
+    if (x) x.classList.toggle('active', searchMode === 'exact');
+    if (c) c.classList.toggle('active', caseSensitive);
+}
+
 function matchesSearch(value, searchTerm) {
     if (!value || !searchTerm) return !searchTerm;
 
@@ -620,6 +632,17 @@ function _softwareScopeQuerySuffix() {
 }
 
 function loadGraph() {
+    // When the filter bar holds a search term or node-type filter, the
+    // truthful current graph is the /api/search result: route there so
+    // scope refreshes, saved-view restores and stale-flag reloads respect
+    // the active search instead of silently replacing it with the full
+    // graph (which also removes the old full-vs-search fetch race).
+    const qEl = document.getElementById('search-input');
+    const tEl = document.getElementById('node-type-filter');
+    if ((qEl && qEl.value.trim()) || (tEl && tEl.value !== 'all')) {
+        searchNodes();
+        return;
+    }
     showStatus('Loading data...');
 
     const params = _buildGraphScopeParams();
@@ -1611,6 +1634,10 @@ function searchNodes() {
         return;
     }
 
+    // Keep the #scope= hash truthful so the active search is shareable and
+    // captured by saved views the moment it is applied.
+    _writeScopeHash();
+
     if (nodeTypeFilter !== 'all' || searchTerm || teamFilter !== 'all' || _hasLabelScope) {
         const searchParam = searchTerm ? `q=${encodeURIComponent(searchTerm)}` : 'q=';
         const typeParam = `&type=${encodeURIComponent(nodeTypeFilter)}`;
@@ -1760,9 +1787,13 @@ function performLocalFiltering(searchTerm, nodeTypeFilter, platformFilter) {
 function clearSearch() {
     document.getElementById('search-input').value = '';
     document.getElementById('node-type-filter').value = 'all';
+    searchMode = 'wildcard';
+    caseSensitive = false;
+    _syncSearchModeButtons();
     // 'local': syncs the selects + rail but skips the graph refetch —
     // clearSearch re-renders from the unscoped cache it already holds.
     TeamPlatformScope.set({ team: 'all', platform: 'all' }, 'local');
+    _writeScopeHash();
     d3.selectAll('.node').classed('highlight-node', false);
     d3.selectAll('.link').classed('highlight-link', false);
     currentData = allGraphData;
@@ -2597,6 +2628,17 @@ function _currentScopeParams() {
     const tp = TeamPlatformScope.get();
     if (tp.team && tp.team !== 'all') params.set('team', tp.team);
     if (tp.platform && tp.platform !== 'all') params.set('platform', tp.platform);
+    // B1: the filter bar's search term and node type are scope too — a
+    // saved view or deep link must restore what the graph was narrowed to.
+    const typeSel = document.getElementById('node-type-filter');
+    if (typeSel && typeSel.value && typeSel.value !== 'all') params.set('type', typeSel.value);
+    const searchEl = document.getElementById('search-input');
+    const q = searchEl ? searchEl.value.trim() : '';
+    if (q) {
+        params.set('q', q);
+        if (searchMode !== 'wildcard') params.set('mode', searchMode);
+        if (caseSensitive) params.set('case', '1');
+    }
     return params;
 }
 
@@ -2632,6 +2674,16 @@ function _applyScopeParams(params, clear) {
         tpPatch.platform = params.get('platform') || 'all';
     }
     if (Object.keys(tpPatch).length) TeamPlatformScope.set(tpPatch, 'hash');
+    // B1: restore the filter bar's search term / node type (and match mode).
+    // Inputs only — the caller's refresh (loadGraph) routes to searchNodes
+    // when a search is active, so no fetch happens here mid-apply.
+    const typeSel = document.getElementById('node-type-filter');
+    if (typeSel) typeSel.value = params.get('type') || 'all';
+    const searchEl = document.getElementById('search-input');
+    if (searchEl) searchEl.value = params.get('q') || '';
+    searchMode = params.get('mode') || 'wildcard';
+    caseSensitive = params.get('case') === '1';
+    _syncSearchModeButtons();
 }
 
 function _readScopeHash() {
