@@ -695,6 +695,11 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     const width = container.node().clientWidth;
     const height = container.node().clientHeight;
 
+    // Kick the cached Shadow-IT flag fetch (A4 rings); the promise makes
+    // this a no-op after the first call, and _applyShadowFlagRings
+    // repaints circles when it resolves after a paint.
+    ensureShadowFlags();
+
     // Graph loads at boot while its view is still hidden, so the
     // container measures 0×0 and every node gets pinned to the
     // top-left corner of an invisible canvas. Remember the payload
@@ -930,8 +935,8 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
             return typeSoftware;
         })
         .attr("fill-opacity", 0.92)
-        .attr("stroke", bgPrimary)
-        .attr("stroke-width", 2);
+        .attr("stroke", (d) => _shadowFlagStroke(d) || bgPrimary)
+        .attr("stroke-width", (d) => (_shadowFlagStroke(d) ? 2.5 : 2));
 
     // Labels: only the busiest nodes at overview zoom. Everything else
     // labels on hover/selection, which is what kills the hairball.
@@ -7564,6 +7569,83 @@ let _graphColorMode = _GRAPH_COLOR_MODES.includes(HOUND.store.get('hound.graphCo
 // graph/search payload (builtin_users); the set persists across renders so
 // payloads without the field (correlate, host graph) stay filtered too.
 let _hideBuiltinUsers = HOUND.store.get('hound.hideBuiltinUsers', true) !== false;
+
+// ========================================
+// SHADOW IT FLAGS ON THE GRAPH (A4, client-side join)
+// ========================================
+// A4 wants detections stored on Software nodes; until the stamping worker
+// exists, the graph joins the live Shadow IT detections instead: one
+// cached fetch per session, flagged software gets a risk-coloured ring
+// (high = danger, medium = warning, low = caution). Rings are additive —
+// the fill still obeys the colour mode.
+let _shadowFlagMap = null; // software name -> 'high'|'medium'|'low'
+let _shadowFlagPromise = null;
+
+function _shadowFlagColor(risk) {
+    if (risk === 'high') return 'var(--danger)';
+    if (risk === 'medium') return 'var(--warning)';
+    if (risk === 'low') return 'var(--caution)';
+    return null;
+}
+
+function ensureShadowFlags() {
+    if (_shadowFlagPromise) return _shadowFlagPromise;
+    // Deliberately unscoped: the map is a name -> risk superset, so rings
+    // stay correct in every scoped view and the cache can never go stale
+    // on a scope change. Matching happens per visible node.
+    _shadowFlagPromise = _fetchJSONOrThrow('/api/shadow-it')
+        .then((data) => {
+            const rank = { low: 0, medium: 1, high: 2 };
+            const map = new Map();
+            ((data && data.detections) || []).forEach((d) => {
+                const name = d.software_name;
+                const risk = d.risk_level;
+                if (!name || !risk) return;
+                const prev = map.get(name);
+                if (!prev || (rank[risk] || 0) > (rank[prev] || 0)) map.set(name, risk);
+            });
+            _shadowFlagMap = map;
+            _applyShadowFlagRings();
+            return map;
+        })
+        .catch((err) => {
+            console.warn('shadow flags unavailable:', err);
+            _shadowFlagMap = new Map();
+            return _shadowFlagMap;
+        });
+    return _shadowFlagPromise;
+}
+
+function _shadowFlagStroke(d) {
+    if (!_shadowFlagMap || !d || d.type !== 'software') return null;
+    return _shadowFlagColor(_shadowFlagMap.get(d.name));
+}
+
+// Repaint rings on the existing circles (no re-render) when the flag
+// fetch resolves after the first paint.
+function _applyShadowFlagRings() {
+    if (!_shadowFlagMap || !_shadowFlagMap.size) return;
+    const bg = cssVar('--bg-primary');
+    d3.selectAll('#graph .node-core')
+        .attr('stroke', (d) => _shadowFlagStroke(d) || bg)
+        .attr('stroke-width', (d) => (_shadowFlagStroke(d) ? 2.5 : 2));
+    _ensureFlagLegend();
+}
+
+function _ensureFlagLegend() {
+    const legend = document.querySelector('.graph-legend');
+    if (!legend || legend.querySelector('.legend-flag')) return;
+    const item = document.createElement('span');
+    item.className = 'legend-item legend-flag';
+    const dot = document.createElement('i');
+    dot.className = 'legend-dot';
+    dot.style.background = 'transparent';
+    dot.style.border = '2px solid var(--danger)';
+    const label = document.createElement('span');
+    label.textContent = 'Shadow-flagged (ring = risk)';
+    item.append(dot, label);
+    legend.appendChild(item);
+}
 let _builtinUserSet = new Set();
 
 function _initHideBuiltinToggle() {
