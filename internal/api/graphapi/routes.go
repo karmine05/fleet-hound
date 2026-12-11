@@ -29,6 +29,7 @@ func Register(mux *http.ServeMux, d *app.Deps) {
 	mux.Handle("GET /api/host/{hostname}/software", httpx.Handle(dbg, h.hostSoftware))
 	mux.Handle("GET /api/blast-radius", httpx.Handle(dbg, h.blastRadius))
 	mux.HandleFunc("GET /api/path", h.path)
+	mux.HandleFunc("GET /api/relationships/paths", h.relationships)
 	mux.HandleFunc("GET /api/correlate", h.correlate)
 	mux.Handle("GET /api/snapshots", httpx.Handle(dbg, h.snapshots))
 	mux.HandleFunc("GET /api/diff", h.diff)

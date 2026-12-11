@@ -1,7 +1,9 @@
 package graphapi
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -148,11 +150,9 @@ func (h *handlers) path(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "Invalid typed id; host ids must be host_<fleet_host_id>")
 		return
 	}
-	ctx, db := r.Context(), h.d.DB
-	aLabel, aKey := kindLabel[aKind], kindKey[aKind]
 
 	if fromID == toID {
-		recs, err := db.Run(ctx, fmt.Sprintf("MATCH (n:%s {%s: $name}) RETURN n LIMIT 1", aLabel, aKey),
+		recs, err := h.d.DB.Run(r.Context(), fmt.Sprintf("MATCH (n:%s {%s: $name}) RETURN n LIMIT 1", kindLabel[aKind], kindKey[aKind]),
 			map[string]any{"name": aName})
 		if err != nil {
 			h.log().Error("path identity lookup failed", "err", err)
@@ -175,8 +175,50 @@ func (h *handlers) path(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bLabel, bKey := kindLabel[bKind], kindKey[bKind]
-	head := fmt.Sprintf("MATCH (a:%s {%s: $aname}), (b:%s {%s: $bname}) ", aLabel, aKey, bLabel, bKey)
+	nodes, links, ordered, found, strategy, err := shortestPathQuery(r.Context(), h.d.DB, h.log(),
+		aKind, aName, bKind, bName, maxHops)
+	if err != nil {
+		switch {
+		case graphdb.IsTransient(err) || graphdb.IsClientError(err):
+			if strategy == "varlen" {
+				h.log().Warn("path varlen failed", "err", err)
+			} else {
+				h.log().Warn("path BFS transient", "err", err)
+			}
+			httpx.Error(w, http.StatusServiceUnavailable, "Database transient error")
+		default:
+			if strategy == "varlen" {
+				h.log().Error("path varlen unexpected error", "err", err)
+				httpx.Error(w, http.StatusInternalServerError, "Path query failed")
+			} else {
+				h.log().Error("path query unexpected error", "err", err)
+				httpx.InternalError(w)
+			}
+		}
+		return
+	}
+	if !found {
+		h.log().Info("path: no path", "from", fromID, "to", toID, "max_hops", maxHops, "strategy", strategy)
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "links": []any{}, "ordered_ids": []any{}})
+		return
+	}
+	h.log().Info("path found", "from", fromID, "to", toID, "strategy", strategy)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "ordered_ids": ordered})
+}
+
+// shortestPathQuery is the shared core of /api/path and
+// /api/relationships/paths:
+// the BFS-then-variable-length shortest-path queries between two typed nodes
+// and the parse of the first record into serialized nodes, links and ordered
+// ids. found is false when no path exists within maxHops; strategy reports
+// which query answered ("bfs" or "varlen"). The error is raw — callers map
+// transient/client errors to 503 and everything else to 500, logging with the
+// strategy-aware messages /api/path has always used.
+func shortestPathQuery(ctx context.Context, db *graphdb.DB, log *slog.Logger,
+	aKind string, aName any, bKind string, bName any, maxHops int,
+) (nodes, links []any, ordered []string, found bool, strategy string, err error) {
+	head := fmt.Sprintf("MATCH (a:%s {%s: $aname}), (b:%s {%s: $bname}) ",
+		kindLabel[aKind], kindKey[aKind], kindLabel[bKind], kindKey[bKind])
 	cypherBFS := head + fmt.Sprintf("MATCH p = (a)-[:USES|INSTALLED_ON *BFS 1..%d]-(b) ", maxHops) +
 		"RETURN nodes(p) AS ns, relationships(p) AS rs LIMIT 1"
 	cypherVarlen := head + fmt.Sprintf("MATCH p = (a)-[:USES|INSTALLED_ON *1..%d]-(b) ", maxHops) +
@@ -184,48 +226,35 @@ func (h *handlers) path(w http.ResponseWriter, r *http.Request) {
 		"ORDER BY length(p) ASC LIMIT 1"
 	params := map[string]any{"aname": aName, "bname": bName}
 
-	strategy := "bfs"
+	strategy = "bfs"
 	recs, err := db.Run(ctx, cypherBFS, params)
-	switch {
-	case err == nil:
-	case graphdb.IsTransient(err):
-		h.log().Warn("path BFS transient", "err", err)
-		httpx.Error(w, http.StatusServiceUnavailable, "Database transient error")
-		return
-	case graphdb.IsClientError(err):
-		h.log().Info("path BFS syntax not supported, falling back to variable-length", "err", err)
+	if err != nil {
+		if graphdb.IsTransient(err) {
+			return nil, nil, nil, false, strategy, err
+		}
+		if !graphdb.IsClientError(err) {
+			return nil, nil, nil, false, strategy, err
+		}
+		log.Info("path BFS syntax not supported, falling back to variable-length", "err", err)
 		strategy = "varlen"
 		recs, err = db.Run(ctx, cypherVarlen, params)
 		if err != nil {
-			if graphdb.IsTransient(err) || graphdb.IsClientError(err) {
-				h.log().Warn("path varlen failed", "err", err)
-				httpx.Error(w, http.StatusServiceUnavailable, "Database transient error")
-				return
-			}
-			h.log().Error("path varlen unexpected error", "err", err)
-			httpx.Error(w, http.StatusInternalServerError, "Path query failed")
-			return
+			return nil, nil, nil, false, strategy, err
 		}
-	default:
-		h.log().Error("path query unexpected error", "err", err)
-		httpx.InternalError(w)
-		return
 	}
 
 	if len(recs) == 0 {
-		h.log().Info("path: no path", "from", fromID, "to", toID, "max_hops", maxHops, "strategy", strategy)
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "links": []any{}, "ordered_ids": []any{}})
-		return
+		return nil, nil, nil, false, strategy, nil
 	}
-	h.log().Info("path found", "from", fromID, "to", toID, "strategy", strategy)
+	found = true
 
 	nsRaw, _ := recs[0].Get("ns")
 	rsRaw, _ := recs[0].Get("rs")
 	ns, _ := nsRaw.([]any)
 	rs, _ := rsRaw.([]any)
 
-	nodes := []any{}
-	ordered := []string{}
+	nodes = []any{}
+	ordered = []string{}
 	seen := map[string]struct{}{}
 	for _, n := range ns {
 		obj := serializeGraphNode(n)
@@ -239,7 +268,7 @@ func (h *handlers) path(w http.ResponseWriter, r *http.Request) {
 			seen[id] = struct{}{}
 		}
 	}
-	links := []any{}
+	links = []any{}
 	for i, rv := range rs {
 		if i >= len(ordered)-1 {
 			break
@@ -252,7 +281,7 @@ func (h *handlers) path(w http.ResponseWriter, r *http.Request) {
 			"source": ordered[i], "target": ordered[i+1], "type": linkTypeForRel(typ),
 		})
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "ordered_ids": ordered})
+	return nodes, links, ordered, true, strategy, nil
 }
 
 type corrRec struct {
