@@ -6891,7 +6891,15 @@ function _renderRelationshipModal(data) {
         if (pair.found) {
             const shared = pair.shared_ids || [];
             if (shared.length) {
-                row.appendChild(_relChip(`${shared.length} shared${pair.shared_truncated ? '+' : ''}`, 'relationship-chip-shared'));
+                const chip = _relChip(`${shared.length} shared${pair.shared_truncated ? '+' : ''}`, 'relationship-chip-shared');
+                chip.title = shared.slice(0, 12).map(_relName).join(', ')
+                    + (shared.length > 12 ? ', …' : '');
+                row.appendChild(chip);
+                const preview = document.createElement('span');
+                preview.className = 'relationship-pair-shared-preview';
+                preview.textContent = shared.slice(0, 3).map(_relName).join(', ')
+                    + (shared.length > 3 ? ` +${shared.length - 3} more` : '');
+                row.appendChild(preview);
             }
             row.appendChild(_relChip(`${pair.hops} hop${pair.hops === 1 ? '' : 's'}`, 'relationship-chip-hop'));
             const view = document.createElement('button');
