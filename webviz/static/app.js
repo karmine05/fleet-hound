@@ -6977,12 +6977,14 @@ function _wireExtensionsUI() {
     // renderOodaTrend draws the shadow-IT findings count per OODA cycle as
     // a sparkline: is risk rising or falling? Oldest-first polyline over the
     // recent window with the latest value dotted; hidden until two cycles
-    // exist (a single point is not a trend).
+    // exist (a single point is not a trend). Hover or focus + arrow keys
+    // reads any cycle's exact count and time.
     function renderOodaTrend(cycles) {
         const wrap = $('ooda-trend');
         const svg = $('ooda-trend-svg');
         const label = $('ooda-trend-label');
-        if (!wrap || !svg || !label) return;
+        const tip = $('ooda-trend-tip');
+        if (!wrap || !svg || !label || !tip) return;
         const rows = (Array.isArray(cycles) ? cycles : []).slice().reverse();
         const vals = rows.map((c) => Number((c && c.findings_summary && c.findings_summary.shadow_it_count) || 0));
         if (vals.length < 2) { wrap.hidden = true; return; }
@@ -6990,6 +6992,10 @@ function _wireExtensionsUI() {
         const max = Math.max(1, ...vals);
         const step = (W - 2 * P) / (vals.length - 1);
         const pts = vals.map((v, i) => [P + i * step, H - P - (v / max) * (H - 2 * P)]);
+        const times = rows.map((c) => {
+            const d = new Date((c && c.finished_iso) || 0);
+            return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        });
         const NS = 'http://www.w3.org/2000/svg';
         svg.textContent = '';
         const line = document.createElementNS(NS, 'polyline');
@@ -7005,6 +7011,49 @@ function _wireExtensionsUI() {
         dot.setAttribute('r', '2');
         dot.setAttribute('fill', 'var(--accent)');
         svg.appendChild(dot);
+        // Hover/focus highlight ring, moved to the active point.
+        const hl = document.createElementNS(NS, 'circle');
+        hl.setAttribute('r', '3.5');
+        hl.setAttribute('fill', 'none');
+        hl.setAttribute('stroke', 'var(--accent)');
+        hl.setAttribute('stroke-width', '1.5');
+        hl.setAttribute('opacity', '0');
+        svg.appendChild(hl);
+
+        const clamp = (n) => Math.max(0, Math.min(vals.length - 1, n));
+        let active = -1;
+        const showAt = (i) => {
+            i = clamp(i);
+            active = i;
+            hl.setAttribute('cx', pts[i][0].toFixed(1));
+            hl.setAttribute('cy', pts[i][1].toFixed(1));
+            hl.setAttribute('opacity', '1');
+            // Position the tooltip under the active point, in wrapper coords.
+            const sr = svg.getBoundingClientRect();
+            const wr = wrap.getBoundingClientRect();
+            const px = (sr.left - wr.left) + (pts[i][0] / W) * sr.width;
+            tip.textContent = (times[i] ? times[i] + ' · ' : '') + vals[i] + (vals[i] === 1 ? ' finding' : ' findings');
+            tip.style.left = Math.round(px) + 'px';
+            tip.hidden = false;
+        };
+        const hide = () => { active = -1; hl.setAttribute('opacity', '0'); tip.hidden = true; };
+
+        svg.onmousemove = (e) => {
+            const sr = svg.getBoundingClientRect();
+            const vx = (e.clientX - sr.left) * (W / (sr.width || 1));
+            showAt(Math.round((vx - P) / step));
+        };
+        svg.onmouseleave = hide;
+        svg.onfocus = () => showAt(vals.length - 1);
+        svg.onblur = hide;
+        svg.onkeydown = (e) => {
+            if (e.key === 'ArrowRight') { e.preventDefault(); showAt((active < 0 ? vals.length : active) + 1); }
+            else if (e.key === 'ArrowLeft') { e.preventDefault(); showAt((active < 0 ? 1 : active) - 1); }
+            else if (e.key === 'Home') { e.preventDefault(); showAt(0); }
+            else if (e.key === 'End') { e.preventDefault(); showAt(vals.length - 1); }
+            else if (e.key === 'Escape') { hide(); }
+        };
+
         const first = vals[0];
         const now = vals[vals.length - 1];
         const delta = now - first;
