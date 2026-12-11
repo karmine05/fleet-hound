@@ -296,7 +296,8 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 	swRecs, err := db.Query(ctx, "MATCH (s:Software)-[:INSTALLED_ON]->(h:Host) "+
 		"WHERE 1=1"+frag+swFrag+
 		" OPTIONAL MATCH (s)-[:IN_CATEGORY]->(c:Category) "+
-		" WITH s, c, COUNT(DISTINCT h) AS host_count "+
+		" OPTIONAL MATCH (s)-[:PUBLISHED_BY]->(v:Vendor) "+
+		" WITH s, c, collect(DISTINCT v.slug) AS vendor_slugs, COUNT(DISTINCT h) AS host_count "+
 		"ORDER BY host_count DESC "+
 		"LIMIT 50 "+
 		"RETURN s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, "+
@@ -304,7 +305,7 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 		"        s.wikidata_description AS description, "+
 		"        s.vendor AS vendor, s.license AS license, s.homepage AS homepage, "+
 		"        s.categorization_source AS categorization_source, "+
-		"        host_count", params)
+		"        vendor_slugs, host_count", params)
 	if err != nil {
 		return err
 	}
@@ -330,6 +331,20 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 			n["bucket"] = rec["bucket"]
 		}
 		addSoftwareFacts(n, rec)
+		// Vendor slugs from the PUBLISHED_BY edge — the s.vendor property
+		// is sparse, the Vendor node is the source of truth (color-by-
+		// vendor and the same-vendor pivot read these).
+		if vs, ok := rec["vendor_slugs"].([]any); ok {
+			slugs := make([]string, 0, len(vs))
+			for _, v := range vs {
+				if s, ok := v.(string); ok {
+					slugs = append(slugs, s)
+				}
+			}
+			if len(slugs) > 0 {
+				n["vendors"] = slugs
+			}
+		}
 		add(n)
 		softwareNames = append(softwareNames, rec["name"])
 	}

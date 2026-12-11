@@ -829,6 +829,16 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
         .domain([...new Set(nodesToRender.filter((n) => n.bucket).map((n) => n.bucket))].sort())
         .range(d3.schemeTableau10.concat(d3.schemeSet3));
 
+    // Team / vendor color modes (B pillar): same recipe — a palette that
+    // covers exactly the values present in this payload. Hosts carry
+    // team_name; software carries vendor; everyone else keeps type color.
+    const teamColor = d3.scaleOrdinal()
+        .domain([...new Set(nodesToRender.filter((n) => n.team_name).map((n) => n.team_name))].sort())
+        .range(d3.schemeTableau10.concat(d3.schemeSet3));
+    const vendorColor = d3.scaleOrdinal()
+        .domain([...new Set(nodesToRender.filter((n) => n.type === 'software' && n.vendors && n.vendors.length).map((n) => n.vendors[0]))].sort())
+        .range(d3.schemeTableau10.concat(d3.schemeSet3));
+
     // Edge typing: identity edges are solid teal, install edges are dashed
     // slate, anything else (has_label, …) stays neutral. Presentation only —
     // the payload is untouched, and CSS classes (highlight/dim) still win.
@@ -884,6 +894,10 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
         .attr("fill", d => {
             if (_graphColorMode === 'bucket' && d.type === 'software' && d.bucket) {
                 return bucketColor(d.bucket);
+            }
+            if (_graphColorMode === 'team' && d.team_name) return teamColor(d.team_name);
+            if (_graphColorMode === 'vendor' && d.type === 'software' && d.vendors && d.vendors.length) {
+                return vendorColor(d.vendors[0]);
             }
             if (d.type === 'host') return typeHost;
             if (d.type === 'user') return typeUser;
@@ -7287,7 +7301,9 @@ function pivotGraph(node, preset) {
 // ========================================
 // GRAPH COLOR MODE — type or software category
 // ========================================
-let _graphColorMode = HOUND.store.get('hound.graphColorMode', 'type') === 'bucket' ? 'bucket' : 'type';
+const _GRAPH_COLOR_MODES = ['type', 'bucket', 'team', 'vendor'];
+let _graphColorMode = _GRAPH_COLOR_MODES.includes(HOUND.store.get('hound.graphColorMode', 'type'))
+    ? HOUND.store.get('hound.graphColorMode', 'type') : 'type';
 
 // Built-in/service accounts (root, Guest, Administrator, ...) are fleet-hygiene
 // noise in exploratory views; hidden by default, surfaced as Shadow IT
@@ -7318,8 +7334,15 @@ function _initGraphColorMode() {
     if (!sel) return;
     sel.value = _graphColorMode;
     sel.addEventListener('change', () => {
-        _graphColorMode = sel.value === 'bucket' ? 'bucket' : 'type';
+        _graphColorMode = _GRAPH_COLOR_MODES.includes(sel.value) ? sel.value : 'type';
         HOUND.store.set('hound.graphColorMode', _graphColorMode);
+        if (_graphColorMode === 'team') {
+            const n = new Set((currentData?.nodes || []).filter((d) => d.team_name).map((d) => d.team_name)).size;
+            showStatus(`Coloring hosts by team — ${n} team${n === 1 ? '' : 's'} in view`);
+        } else if (_graphColorMode === 'vendor') {
+            const n = new Set((currentData?.nodes || []).filter((d) => d.type === 'software' && d.vendors && d.vendors.length).map((d) => d.vendors[0])).size;
+            showStatus(`Coloring software by vendor — ${n} vendor${n === 1 ? '' : 's'} in view`);
+        }
         if (currentData && currentData.nodes) renderGraph(currentData);
     });
 }
