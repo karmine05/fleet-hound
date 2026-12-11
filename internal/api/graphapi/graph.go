@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -573,19 +574,36 @@ func (h *handlers) hostSoftware(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	swRecs, err := db.Query(ctx, `
-            MATCH (s:Software)-[:INSTALLED_ON]->(h:Host {fleet_host_id: $fleet_host_id})
+            MATCH (s:Software)-[io:INSTALLED_ON]->(h:Host {fleet_host_id: $fleet_host_id})
             RETURN s.name AS name,
                    coalesce(s.display_name, s.name) AS display_name,
                    s.last_version AS last_version,
                    s.vendor AS vendor, s.license AS license, s.homepage AS homepage,
-                   s.categorization_source AS categorization_source
+                   s.categorization_source AS categorization_source,
+                   io.source AS source
             ORDER BY coalesce(s.display_name, s.name)
         `, p)
 	if err != nil {
 		return err
 	}
+	// Install-channel mix (C4): distinct software per edge source. One row
+	// per (software, source), so nodes dedupe by name while a title seen
+	// through two channels counts in both.
+	channelSets := map[string]map[string]struct{}{}
+	seenSw := map[string]struct{}{}
 	for _, rec := range swRecs {
-		id := "software_" + pyFmt(rec["name"])
+		name := pyFmt(rec["name"])
+		if src, ok := rec["source"].(string); ok && src != "" {
+			if channelSets[src] == nil {
+				channelSets[src] = map[string]struct{}{}
+			}
+			channelSets[src][name] = struct{}{}
+		}
+		if _, dup := seenSw[name]; dup {
+			continue
+		}
+		seenSw[name] = struct{}{}
+		id := "software_" + name
 		nodes = append(nodes, map[string]any{
 			"id":           id,
 			"name":         rec["name"],
@@ -596,6 +614,17 @@ func (h *handlers) hostSoftware(w http.ResponseWriter, r *http.Request) error {
 		addSoftwareFacts(nodes[len(nodes)-1], rec)
 		nodeIDs[id] = struct{}{}
 	}
+	channels := make([]map[string]any, 0, len(channelSets))
+	for src, set := range channelSets {
+		channels = append(channels, map[string]any{"source": src, "count": len(set)})
+	}
+	sort.Slice(channels, func(i, j int) bool {
+		ci, cj := channels[i]["count"].(int), channels[j]["count"].(int)
+		if ci != cj {
+			return ci > cj
+		}
+		return pyFmt(channels[i]["source"]) < pyFmt(channels[j]["source"])
+	})
 
 	links := []map[string]any{}
 	userLinks, err := db.Query(ctx, `
@@ -626,6 +655,6 @@ func (h *handlers) hostSoftware(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	h.log().Info("Host graph", "host", canonical, "id", fid, "nodes", len(nodes), "links", len(links))
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "channels": channels})
 	return nil
 }

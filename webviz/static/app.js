@@ -687,13 +687,18 @@ function capGraphForRender(data, budget) {
         const tgt = typeof l.target === 'object' ? l.target.id : l.target;
         return keep.has(src) && keep.has(tgt);
     });
-    return { nodes, links, capped: true, original_count: data.nodes.length };
+    return { ...data, nodes, links, capped: true, original_count: data.nodes.length };
 }
 
 function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     const container = d3.select("#graph");
     const width = container.node().clientWidth;
     const height = container.node().clientHeight;
+
+    // The channels card belongs to the host-expand flow only; every other
+    // render path clears it (the host branch re-shows it after renderGraph).
+    const channelsCard = document.getElementById('graph-channels-card');
+    if (channelsCard) channelsCard.hidden = true;
 
     // Kick the cached Shadow-IT flag fetch (A4 rings); the promise makes
     // this a no-op after the first call, and _applyShadowFlagRings
@@ -1292,6 +1297,7 @@ function expandNodeConnections(clickedNode) {
                 _pushGraphTrail(clickedNode.display_name || clickedNode.name || 'host');
                 currentData = hostData;
                 renderGraph(hostData);
+                _renderChannelsCard(hostData.channels, clickedNode.display_name || clickedNode.name);
                 setTimeout(() => {
                     d3.selectAll('.node').classed('highlight-node', d => d.id === clickedNode.id);
                 }, 100);
@@ -7645,6 +7651,33 @@ function _ensureFlagLegend() {
     label.textContent = 'Shadow-flagged (ring = risk)';
     item.append(dot, label);
     legend.appendChild(item);
+}
+
+// C4's per-host piece: the install-channel mix of the expanded host
+// (distinct software per INSTALLED_ON edge source), shown in a HUD card.
+function _renderChannelsCard(channels, hostName) {
+    const card = document.getElementById('graph-channels-card');
+    const title = document.getElementById('graph-channels-title');
+    const list = document.getElementById('graph-channels-list');
+    if (!card || !title || !list) return;
+    if (!channels || !channels.length) {
+        card.hidden = true;
+        return;
+    }
+    title.textContent = `${hostName || 'Host'} · channels`;
+    list.textContent = '';
+    channels.slice(0, 6).forEach((c) => {
+        const row = document.createElement('div');
+        row.className = 'graph-channels-row';
+        const name = document.createElement('span');
+        name.textContent = c.source;
+        const count = document.createElement('span');
+        count.className = 'graph-channels-count';
+        count.textContent = String(c.count);
+        row.append(name, count);
+        list.appendChild(row);
+    });
+    card.hidden = false;
 }
 let _builtinUserSet = new Set();
 
