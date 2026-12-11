@@ -288,7 +288,7 @@ All routes are under `/api/`. Send the token as `Authorization: Bearer <token>` 
 
 ## How Shadow IT detection works
 
-Premise: **ubiquitous software is sanctioned; rare software is suspect.** Three detectors run over the graph, all sharing one eligibility gate (`internal/catalog/shadow_it_filter.go`).
+Premise: **ubiquitous software is sanctioned; rare software is suspect.** Five detectors run over the graph, the software ones sharing one eligibility gate (`internal/catalog/shadow_it_filter.go`).
 
 **Eligibility gate** — a candidate must be a *deliberate user install*:
 - **In scope:** native apps (`apps`/`programs`/`homebrew_packages`/`chocolatey_packages`) and browser/IDE extensions (`chrome`/`firefox`/`safari`/`ie` extensions, `vscode`/`atom`/`jetbrains` plugins).
@@ -298,6 +298,8 @@ Premise: **ubiquitous software is sanctioned; rare software is suspect.** Three 
 1. **Outlier (rarity)** — flag software installed on ≤ `max(2, platform_hosts × SHADOW_IT_OUTLIER_PCT)` hosts of its platform, so 1-of-10 Linux ≠ 1-of-100 Windows. `host_count == 1` → high risk, else medium.
 2. **High-risk category** — curated brand list (remote access, personal file sync, personal messaging, crypto miners, Tor/VPN). Word-boundary match on enriched Wikipedia category first, then name. Always high risk.
 3. **Version sprawl** — more than two distinct versions of one title across the fleet.
+4. **Built-in / service accounts** — built-in and service accounts (`catalog.BuiltinAccountList`) doing day-to-day work; counted as findings and hidden behind a toggle in the UI.
+5. **New-install swarms** — a host whose inventory gained ≥3 first-seen installs inside a window (`swarm_days`, default 7; `0` disables). A burst of new tools is the tool-drop / fresh-onboarding shape; `first_seen` is only stamped at edge creation, so this reports genuine discoveries, not re-sync noise. The same shape also feeds the OODA Decide phase (`new_swarm` findings).
 
 `config/whitelist.json` of approved names suppresses matches on the next read.
 

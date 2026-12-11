@@ -163,6 +163,24 @@ func (s *sharedStatus) recordCycle(c cycleRecord) {
 // Decide phase — read-only graph queries
 // ---------------------------------------------------------------------------
 
+// newSwarmQuery is the Decide-phase swarm detector: hosts whose inventory
+// gained >=3 first-seen installs inside the window.
+const newSwarmQuery = `
+                    MATCH (h:Host)<-[io:INSTALLED_ON]-(s:Software)
+                    WHERE io.first_seen >= $cutoff
+                    WITH h, collect(DISTINCT s.name) AS names,
+                         min(io.first_seen) AS first_seen
+                    WHERE size(names) >= 3
+                    RETURN h.hostname AS hostname, size(names) AS new_count,
+                           first_seen
+                    ORDER BY new_count DESC, hostname ASC
+                    LIMIT 20
+                    `
+
+// oodaSwarmDays is the Decide-phase new-install window; mirrors the
+// Shadow IT detector's default swarm_days.
+const oodaSwarmDays = 7
+
 const shadowITQuery = `
                     UNWIND $threshold_rows AS tr
                     MATCH (s:Software)-[:INSTALLED_ON]->(h:Host {platform: tr.platform})
@@ -184,9 +202,10 @@ func decidePhase(ctx context.Context, db *graphdb.DB) (map[string]any, map[strin
 	findings := map[string]any{
 		"generated_iso": app.PyISO(nowFn()),
 		"shadow_it":     []any{},
+		"new_swarm":     []any{},
 		"totals":        map[string]any{"hosts": 0, "users": 0, "software": 0, "uncategorized": 0},
 	}
-	summary := map[string]any{"shadow_it_count": 0, "uncategorized": 0, "hosts": 0}
+	summary := map[string]any{"shadow_it_count": 0, "new_swarm_count": 0, "uncategorized": 0, "hosts": 0}
 	if db == nil || !db.Available(ctx) {
 		return findings, summary
 	}
@@ -266,6 +285,33 @@ func decideQueries(ctx context.Context, db *graphdb.DB, findings, summary map[st
 	}
 	findings["shadow_it"] = shadow
 	summary["shadow_it_count"] = len(shadow)
+
+	// New-install swarms: hosts whose inventory gained several first-seen
+	// installs inside the window — the tool-drop / fresh-onboarding shape.
+	// Read-only like every Decide query; Act never mutates because of it.
+	// Window and threshold mirror the Shadow IT detector (minSwarmNewInstalls
+	// in internal/api/shadowit); keep the two in step if either moves.
+	swarmRows, err := db.Query(ctx, newSwarmQuery, map[string]any{
+		// Same cutoff format as the Shadow IT detector (string compare
+		// against Python-style ISO first_seen values).
+		"cutoff": nowFn().UTC().AddDate(0, 0, -oodaSwarmDays).
+			Format("2006-01-02T15:04:05.000000+00:00"),
+	})
+	if err != nil {
+		return fmt.Errorf("decide new swarms: %w", err)
+	}
+	swarm := make([]any, 0, len(swarmRows))
+	for _, r := range swarmRows {
+		if !truthy(r["hostname"]) {
+			continue
+		}
+		nc, _ := graphdb.AsInt64(r["new_count"])
+		swarm = append(swarm, map[string]any{
+			"hostname": r["hostname"], "new_count": nc, "first_seen": r["first_seen"],
+		})
+	}
+	findings["new_swarm"] = swarm
+	summary["new_swarm_count"] = len(swarm)
 	return nil
 }
 
