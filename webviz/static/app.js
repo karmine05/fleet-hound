@@ -7084,6 +7084,8 @@ const _PIVOT_PRESETS = {
         { label: 'Hosts with it', types: 'host', depth: 1 },
         { label: 'Who installed it', types: 'user', depth: 2 },
         { label: 'Co-installed software', types: 'software', depth: 2 },
+        { label: 'Same category', peers: 'category' },
+        { label: 'Same vendor', peers: 'vendor' },
     ],
 };
 
@@ -7111,12 +7113,15 @@ function updateGraphSelectionPivots(d) {
 function pivotGraph(node, preset) {
     const name = node.display_name || node.name || node.id;
     showStatus(`Exploring ${preset.label.toLowerCase()} of ${name}...`);
-    const url = `/api/correlate?id=${encodeURIComponent(node.id)}&depth=${preset.depth || 2}&types=${encodeURIComponent(preset.types)}`;
+    const url = preset.peers
+        ? `/api/correlate?id=${encodeURIComponent(node.id)}&peers=${encodeURIComponent(preset.peers)}`
+        : `/api/correlate?id=${encodeURIComponent(node.id)}&depth=${preset.depth || 2}&types=${encodeURIComponent(preset.types)}`;
     _fetchJSONOrThrow(url).then((data) => {
         if (data.error) throw new Error(data.message || data.error);
         const nodes = data.nodes || [];
-        if (!nodes.length) {
-            showStatus(`No ${preset.types} found around ${name}`, true);
+        if (nodes.length < 2) {
+            const what = preset.peers ? `peers (${preset.peers})` : preset.types;
+            showStatus(`No ${what} found around ${name}`, true);
             return;
         }
         _pushGraphTrail(preset.label);

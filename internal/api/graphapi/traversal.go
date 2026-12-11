@@ -311,6 +311,21 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ?peers=category|vendor answers "what else is like this" for a software
+	// seed: other Software in the same Category node, or published by the
+	// same Vendor node (the same taxonomy the scope filters use). The
+	// grouping nodes are not part of the graph payload, so each peer gets a
+	// neutral link back to the seed carrying the matched slugs.
+	peersBy := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("peers")))
+	if peersBy != "" {
+		if kind != "software" || (peersBy != "category" && peersBy != "vendor") {
+			httpx.Error(w, http.StatusBadRequest, "peers must be category or vendor, and id must be a software id")
+			return
+		}
+		h.softwarePeers(w, r, name, peersBy)
+		return
+	}
+
 	recs, truncated, found, err := h.correlateExpand(r, kind, name, depth)
 	if err != nil {
 		if graphdb.IsTransient(err) {
@@ -496,6 +511,109 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 	nodes := make([]any, 0, len(order))
 	for _, id := range order {
 		nodes = append(nodes, nodesByID[id])
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "truncated": truncated})
+}
+
+// maxPeersPerQuery caps the peer cloud a ?peers= request may return; the
+// graph view is readable to a few hundred nodes and a category like
+// "security" matches a lot of the fleet.
+const maxPeersPerQuery = 200
+
+// softwarePeers returns the seed plus the software nodes that share a
+// Category node (peersBy=category, ranked by overlap size) or a Vendor node
+// (peersBy=vendor), each tied to the seed by a neutral link whose type is
+// the grouping key and whose "shared" list carries the matched slugs.
+// Query-heavy, verified by hand: see commit history.
+func (h *handlers) softwarePeers(w http.ResponseWriter, r *http.Request, name any, peersBy string) {
+	ctx, db := r.Context(), h.d.DB
+	seedRecs, err := db.Run(ctx,
+		"MATCH (s:Software {name: $name}) RETURN s AS n LIMIT 1",
+		map[string]any{"name": name})
+	if err != nil {
+		if graphdb.IsTransient(err) {
+			h.log().Warn("correlate peers transient", "err", err)
+			httpx.Error(w, http.StatusServiceUnavailable, "Database transient error")
+			return
+		}
+		h.log().Error("correlate peers failed", "err", err)
+		httpx.Error(w, http.StatusInternalServerError, "Correlate query failed")
+		return
+	}
+	if len(seedRecs) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "links": []any{}, "truncated": false})
+		return
+	}
+	seedRaw, _ := seedRecs[0].Get("n")
+	seedObj := serializeGraphNode(seedRaw)
+	if seedObj == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "links": []any{}, "truncated": false})
+		return
+	}
+	seedID, _ := seedObj["id"].(string)
+
+	// Category peers: one row per peer with the matched category slugs,
+	// ranked by how much they overlap the seed. Vendor peers: same vendor.
+	// LIMIT cap+1 so truncation is reportable without a second query.
+	cypher := `
+		MATCH (s:Software {name: $name})
+		`
+	if peersBy == "category" {
+		cypher += `
+		MATCH (s:Software {name: $name})-[:IN_CATEGORY]->(c:Category)
+		WITH c, s
+		MATCH (o:Software)-[:IN_CATEGORY]->(c)
+		WHERE o <> s
+		WITH o, collect(DISTINCT c.slug) AS shared
+		RETURN o AS peer, shared
+		ORDER BY size(shared) DESC, o.name ASC`
+	} else {
+		cypher += `
+		MATCH (s:Software {name: $name})-[:PUBLISHED_BY]->(v:Vendor)
+		WITH v, s
+		MATCH (o:Software)-[:PUBLISHED_BY]->(v)
+		WHERE o <> s
+		WITH o, collect(DISTINCT v.slug) AS shared
+		RETURN o AS peer, shared
+		ORDER BY o.name ASC`
+	}
+	cypher += fmt.Sprintf("\n		LIMIT %d", maxPeersPerQuery+1)
+
+	rows, err := db.Run(ctx, cypher, map[string]any{"name": name})
+	if err != nil {
+		if graphdb.IsTransient(err) {
+			h.log().Warn("correlate peers transient", "err", err)
+			httpx.Error(w, http.StatusServiceUnavailable, "Database transient error")
+			return
+		}
+		h.log().Error("correlate peers query failed", "err", err)
+		httpx.Error(w, http.StatusInternalServerError, "Correlate query failed")
+		return
+	}
+	truncated := len(rows) > maxPeersPerQuery
+	if truncated {
+		rows = rows[:maxPeersPerQuery]
+	}
+
+	nodes := []any{seedObj}
+	links := []any{}
+	seen := map[string]bool{seedID: true}
+	for _, row := range rows {
+		raw, _ := row.Get("peer")
+		obj := serializeGraphNode(raw)
+		if obj == nil {
+			continue
+		}
+		id, _ := obj["id"].(string)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		nodes = append(nodes, obj)
+		shared, _ := row.Get("shared")
+		links = append(links, map[string]any{
+			"source": seedID, "target": id, "type": peersBy, "shared": shared,
+		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "truncated": truncated})
 }
