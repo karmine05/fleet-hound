@@ -234,11 +234,28 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 	}
 
 	if nodeType == "all" || nodeType == "software" {
+		// B1 software-side scope: the resolver's names go into the query
+		// itself (not a post-filter), so ORDER BY host_count LIMIT can't
+		// push rare scoped software out before the scope sees it. The
+		// connected host/user sections follow the filtered software set.
+		swNames, _, swActive, swErr := hostfilter.ResolveSoftwareScope(r.Context(), d.DB, r.URL.Query())
+		if swErr != nil {
+			return swErr
+		}
+		swClause, swParams := "", map[string]any{}
+		if swActive {
+			swClause = " AND s.name IN $sw_scope_names"
+			swParams["sw_scope_names"] = swNames
+		}
 		q := &searchQuery{params: termParams()}
 		if searchTerm != "" {
 			fmt.Fprintf(&q.sb, "\n                    MATCH (s:Software)-[:INSTALLED_ON]->(h:Host)\n                    WHERE (%s OR %s)\n                ",
 				cond("s.name", "search_term"), cond("coalesce(s.display_name, s.name)", "search_term"))
 			q.scope(platformFilter, teamFilter, labelFrag, labelParams)
+			q.sb.WriteString(swClause)
+			for k, v := range swParams {
+				q.params[k] = v
+			}
 			q.sb.WriteString(`
                     WITH s, COUNT(DISTINCT h) as host_count
                     RETURN s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, s.category AS category, s.wikidata_description AS description,
@@ -249,6 +266,10 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 		} else {
 			q.sb.WriteString("\n                    MATCH (s:Software)-[:INSTALLED_ON]->(h:Host)\n                    WHERE 1=1\n                ")
 			q.scope(platformFilter, teamFilter, labelFrag, labelParams)
+			q.sb.WriteString(swClause)
+			for k, v := range swParams {
+				q.params[k] = v
+			}
 			fmt.Fprintf(&q.sb, `
                     WITH s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, s.category AS category, s.wikidata_description AS description,
                          s.vendor AS vendor, s.license AS license, s.homepage AS homepage, s.categorization_source AS categorization_source, COUNT(DISTINCT h) AS host_count

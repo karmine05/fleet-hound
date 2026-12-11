@@ -1113,6 +1113,29 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		}
 	}
 
+	// ===== B1 software-side scope =====
+	// ?category/?family/?vendor/?kinds/?source narrow the detections to the
+	// scoped software names — the same resolver /api/graph/full uses. Rows
+	// about users (builtin accounts) or hosts (swarms) name nothing in the
+	// software set, so an active scope drops them, like the graph view.
+	if swNames, _, swActive, serr := hostfilter.ResolveSoftwareScope(ctx, d.DB, r.URL.Query()); serr != nil {
+		return 0, nil, fmt.Errorf("software scope: %w", serr)
+	} else if swActive {
+		inScope := make(map[string]struct{}, len(swNames))
+		for _, n := range swNames {
+			inScope[n] = struct{}{}
+		}
+		kept := make([]map[string]any, 0, len(detections))
+		for _, det := range detections {
+			if name, ok := det["software_name"].(string); ok {
+				if _, ok := inScope[name]; ok {
+					kept = append(kept, det)
+				}
+			}
+		}
+		detections = kept
+	}
+
 	// ===== Summary =====
 	var high, medium, low int
 	hostSet, userSet := map[string]struct{}{}, map[string]struct{}{}

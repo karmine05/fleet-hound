@@ -605,6 +605,20 @@ function _scopeQuerySuffix() {
     return qs ? `&${qs}` : '';
 }
 
+// _softwareScopeQuerySuffix is _scopeQuerySuffix restricted to the
+// software-side scope fields (category/family/vendor/kinds/source) — for
+// endpoints that already carry team/platform/labels from their own
+// (mirrored) selects: /api/shadow-it and the search view.
+function _softwareScopeQuerySuffix() {
+    const params = new URLSearchParams();
+    const swScope = SoftwareScope.get();
+    SoftwareScope.fields.forEach((f) => {
+        if (swScope[f]) params.set(f, swScope[f]);
+    });
+    const qs = params.toString();
+    return qs ? `&${qs}` : '';
+}
+
 function loadGraph() {
     showStatus('Loading data...');
 
@@ -1405,7 +1419,7 @@ function searchNodes() {
         showStatus(statusMsg + '...');
 
         const isLatest = beginRequest('graph');
-        fetch(`/api/search?${searchParam}${typeParam}${platformParam}${teamParam}${labelsParam}${modeParam}${caseParam}`)
+        fetch(`/api/search?${searchParam}${typeParam}${platformParam}${teamParam}${labelsParam}${modeParam}${caseParam}${_softwareScopeQuerySuffix()}`)
             .then(response => response.json())
             .then(data => {
                 if (!isLatest()) return;
@@ -3709,7 +3723,7 @@ async function loadShadowITDetections() {
 
     try {
         const isLatest = beginRequest('shadow');
-        const response = await fetch(`/api/shadow-it?${params}`);
+        const response = await fetch(`/api/shadow-it?${params}${_softwareScopeQuerySuffix()}`);
         const data = await response.json();
         if (!isLatest()) return;
         if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
