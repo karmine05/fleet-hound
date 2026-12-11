@@ -971,6 +971,14 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
         .attr("class", "node-core")
         .attr("r", nodeRadius)
         .attr("fill", d => {
+            // Risk colour mode: Shadow-IT-flagged software takes its risk
+            // colour as the fill (the flag map is the client-side A4 join);
+            // everything else falls through to the normal type palette, so a
+            // risk view reads as "flagged software glows, the fleet stays quiet".
+            if (_graphColorMode === 'risk' && d.type === 'software' && _shadowFlagMap) {
+                const risk = _shadowFlagColor(_shadowFlagMap.get(d.name));
+                if (risk) return risk;
+            }
             if (_graphColorMode === 'bucket' && d.type === 'software' && d.bucket) {
                 return bucketColor(d.bucket);
             }
@@ -7646,7 +7654,7 @@ function pivotGraph(node, preset) {
 // ========================================
 // GRAPH COLOR MODE — type or software category
 // ========================================
-const _GRAPH_COLOR_MODES = ['type', 'bucket', 'team', 'vendor'];
+const _GRAPH_COLOR_MODES = ['type', 'bucket', 'team', 'vendor', 'risk'];
 let _graphColorMode = _GRAPH_COLOR_MODES.includes(HOUND.store.get('hound.graphColorMode', 'type'))
     ? HOUND.store.get('hound.graphColorMode', 'type') : 'type';
 
@@ -7713,9 +7721,15 @@ function _shadowFlagStroke(d) {
 function _applyShadowFlagRings() {
     if (!_shadowFlagMap || !_shadowFlagMap.size) return;
     const bg = cssVar('--bg-primary');
-    d3.selectAll('#graph .node-core')
-        .attr('stroke', (d) => _shadowFlagStroke(d) || bg)
+    const cores = d3.selectAll('#graph .node-core');
+    cores.attr('stroke', (d) => _shadowFlagStroke(d) || bg)
         .attr('stroke-width', (d) => (_shadowFlagStroke(d) ? 2.5 : 2));
+    // Risk colour mode makes the flag the fill, but the first paint may have
+    // run before this fetch resolved — recolour the flagged software now.
+    if (_graphColorMode === 'risk') {
+        cores.filter((d) => d.type === 'software' && _shadowFlagColor(_shadowFlagMap.get(d.name)))
+            .attr('fill', (d) => _shadowFlagColor(_shadowFlagMap.get(d.name)));
+    }
     _ensureFlagLegend();
 }
 
@@ -7847,6 +7861,14 @@ function _initGraphColorMode() {
         } else if (_graphColorMode === 'vendor') {
             const n = new Set((currentData?.nodes || []).filter((d) => d.type === 'software' && d.vendors && d.vendors.length).map((d) => d.vendors[0])).size;
             showStatus(`Coloring software by vendor — ${n} vendor${n === 1 ? '' : 's'} in view`);
+        } else if (_graphColorMode === 'risk') {
+            const nodes = currentData?.nodes || [];
+            const n = _shadowFlagMap
+                ? nodes.filter((d) => d.type === 'software' && _shadowFlagMap.has(d.name)).length
+                : 0;
+            showStatus(_shadowFlagMap
+                ? `Coloring software by Shadow-IT risk — ${n} flagged in view`
+                : 'Coloring software by Shadow-IT risk — loading flags…');
         }
         if (currentData && currentData.nodes) renderGraph(currentData);
     });
