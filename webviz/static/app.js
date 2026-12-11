@@ -8804,3 +8804,139 @@ function _initGraphLayoutMode() {
     bind('click', 'b44', function (event) { closeExtensionDetails(); });
 })();
 
+
+// ========================================
+// COMMAND PALETTE (Cmd/Ctrl+K)
+// ========================================
+// A keyboard-first launcher over the things you navigate to most: the seven
+// views, the shared saved views, and a graph search for whatever you typed.
+// List rows are role=option divs (not buttons) so the text input stays the
+// only focusable element and focus is naturally trapped; arrows move, Enter
+// runs, Escape closes.
+(function () {
+    const CMDK_VIEWS = [
+        ['overview', 'Overview'],
+        ['graph', 'Graph'],
+        ['software', 'Software'],
+        ['blast-radius', 'Blast Radius'],
+        ['shadow-it', 'Shadow IT'],
+        ['extensions', 'Extensions'],
+        ['changes', 'Changes'],
+    ];
+
+    let root = null, input = null, list = null;
+    let commands = [];
+    let active = 0;
+    let lastFocus = null;
+
+    function build(q) {
+        const qLow = (q || '').trim().toLowerCase();
+        const out = [];
+        for (const [view, label] of CMDK_VIEWS) {
+            if (!qLow || label.toLowerCase().indexOf(qLow) >= 0 || view.indexOf(qLow) >= 0) {
+                out.push({ kind: 'view', label: label, hint: 'Go to view', run: () => switchView(view) });
+            }
+        }
+        const saved = _serverViews !== null ? _serverViews : _getSavedViews();
+        for (const v of saved) {
+            if (v && v.name && (!qLow || v.name.toLowerCase().indexOf(qLow) >= 0)) {
+                out.push({ kind: 'saved', label: v.name, hint: 'Load saved view',
+                    run: () => { _loadSavedView(v); switchView('graph'); } });
+            }
+        }
+        if (qLow) {
+            out.push({ kind: 'search', label: 'Search the graph for “' + q.trim() + '”', hint: 'Search',
+                run: () => {
+                    document.getElementById('search-input').value = q.trim();
+                    switchView('graph');
+                    searchNodes();
+                } });
+        }
+        return out;
+    }
+
+    function render() {
+        list.textContent = '';
+        if (!commands.length) {
+            const empty = document.createElement('div');
+            empty.className = 'cmdk-empty';
+            empty.textContent = 'No matches.';
+            list.appendChild(empty);
+            return;
+        }
+        commands.forEach((c, i) => {
+            const row = document.createElement('div');
+            row.className = 'cmdk-item' + (i === active ? ' active' : '');
+            row.setAttribute('role', 'option');
+            row.setAttribute('aria-selected', i === active ? 'true' : 'false');
+            const kind = document.createElement('span');
+            kind.className = 'cmdk-kind';
+            kind.textContent = c.hint;
+            const label = document.createElement('span');
+            label.textContent = c.label;
+            row.append(kind, label);
+            row.addEventListener('click', () => { active = i; run(); });
+            row.addEventListener('mousemove', () => { if (active !== i) { active = i; paintActive(); } });
+            list.appendChild(row);
+        });
+    }
+
+    function paintActive() {
+        const rows = list.querySelectorAll('.cmdk-item');
+        rows.forEach((r, i) => {
+            r.classList.toggle('active', i === active);
+            r.setAttribute('aria-selected', i === active ? 'true' : 'false');
+        });
+        const cur = rows[active];
+        if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+    }
+
+    function refresh() {
+        commands = build(input.value);
+        active = 0;
+        render();
+    }
+
+    function run() {
+        const c = commands[active];
+        close();
+        if (c && c.run) c.run();
+    }
+
+    function open() {
+        if (!root) return;
+        lastFocus = document.activeElement;
+        root.hidden = false;
+        input.value = '';
+        refresh();
+        input.focus();
+    }
+
+    function close() {
+        if (!root || root.hidden) return;
+        root.hidden = true;
+        if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+
+    document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+            e.preventDefault();
+            if (root && !root.hidden) close(); else open();
+        }
+    });
+
+    document.addEventListener('DOMContentLoaded', () => {
+        root = document.getElementById('cmdk');
+        input = document.getElementById('cmdk-input');
+        list = document.getElementById('cmdk-list');
+        if (!root || !input || !list) return;
+        input.addEventListener('input', refresh);
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowDown') { e.preventDefault(); active = Math.min(commands.length - 1, active + 1); paintActive(); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); active = Math.max(0, active - 1); paintActive(); }
+            else if (e.key === 'Enter') { e.preventDefault(); run(); }
+            else if (e.key === 'Escape') { e.preventDefault(); close(); }
+        });
+        root.querySelector('[data-cmdk-close]').addEventListener('click', close);
+    });
+})();

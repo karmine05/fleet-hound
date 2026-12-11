@@ -1062,6 +1062,18 @@
 
     <div id="status" class="status" style="display: none;"></div>
 
+    <!-- Command palette (Cmd/Ctrl+K): jump to a view, load a shared saved
+         view, or search the graph. Keyboard-first; Esc closes. -->
+    <div class="cmdk" id="cmdk" hidden>
+        <div class="cmdk-backdrop" data-cmdk-close></div>
+        <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="Command palette">
+            <input class="cmdk-input" id="cmdk-input" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="Jump to a view, load a saved view, or type to search the graph…"
+                   aria-controls="cmdk-list">
+            <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="Commands"></div>
+        </div>
+    </div>
+
     <!-- Global toast stack + shared tooltip layer (see HOUND.ui) -->
     <div id="toast-root" class="toast-root" role="region" aria-label="Notifications" aria-live="polite"></div>
     <div id="tooltip-root" class="tooltip-root" role="tooltip" aria-hidden="true"></div>
