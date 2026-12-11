@@ -6939,6 +6939,7 @@ function _wireExtensionsUI() {
             det.textContent = e.details;
             chip.appendChild(det);
             const when = document.createElement('time');
+            when.setAttribute('datetime', e.ts);
             when.textContent = _timeAgo(Date.parse(e.ts) || 0);
             chip.appendChild(when);
             list.appendChild(chip);
@@ -7622,6 +7623,9 @@ function toggleGraphViewsPopover(forceState) {
         const r = btn.getBoundingClientRect();
         pop.style.top = (r.bottom + 6) + 'px';
         pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 356)) + 'px';
+        // Unhide before focusing: focus() on an element inside a hidden
+        // subtree is a no-op, so the name input would never take focus.
+        pop.hidden = false;
         const input = document.getElementById('graph-views-name');
         if (input) input.focus();
     }
@@ -7648,7 +7652,10 @@ function _initGraphViewsUI() {
         toggleGraphViewsPopover(false);
     });
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !pop.hidden) toggleGraphViewsPopover(false);
+        if (e.key === 'Escape' && !pop.hidden) {
+            toggleGraphViewsPopover(false);
+            btn.focus(); // keyboard users land back on the control that opened it
+        }
     });
 }
 
