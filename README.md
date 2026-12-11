@@ -49,7 +49,7 @@ Mobile keeps the headline numbers and drops the constellation to three labels.
 
 Type is identity (hosts indigo, identities teal, software slate); risk is a halo; size follows degree. Labels are counter-scaled so they stay 11px at any zoom, and a declutter pass drops any that would collide. Click to inspect, double-click to expand, `+` / `−` / `0` for zoom.
 
-The pin tray keeps pinned nodes on the canvas; **Find relationships** takes the newest pins (server caps at 8 ids = 28 pairs) with a hops selector, lists each pair's via-chain, and renders any pair — or their union — as a graph subgraph with a trail of crumbs back to the full graph.
+The pin tray keeps pinned nodes on the canvas; **Find relationships** takes the newest pins (server caps at 8 ids = 28 pairs) with a hops selector, lists each pair's via-chain plus how many nodes the pair shares (co-installed software, common users), and renders any pair — or their union — as a graph subgraph with a trail of crumbs back to the full graph.
 
 ![Security graph](assets/graph.png)
 
@@ -271,7 +271,7 @@ All routes are under `/api/`. Send the token as `Authorization: Bearer <token>` 
 | `GET /api/graph/full?sample=N` | Graph payload; `sample` (20–300) returns a degree-ranked, type-balanced slice. The response reports `sample`, `total_nodes`, `total_links`. |
 | `GET /api/blast-radius?type=software&id=…&team=all` | Reachability set; `team` defaults to `all`, `scope.totals` carries the denominators the UI shows, `seed` the seed's risk context, and `related_software` the top co-installed titles by host overlap (software seeds). |
 | `GET /api/path?from=…&to=…` | Shortest path between two typed IDs. |
-| `GET /api/relationships/paths?ids=host_5,user_beast,software_slack&max_hops=4` | Pairwise shortest paths between 2–8 typed IDs (max 28 pairs), `max_hops` 1–6 (default 4); returns per-pair paths, via-chains, and a summary. |
+| `GET /api/relationships/paths?ids=host_5,user_beast,software_slack&max_hops=4` | Pairwise shortest paths between 2–8 typed IDs (max 28 pairs), `max_hops` 1–6 (default 4); returns per-pair paths, via-chains, and a summary. Each pair also carries the full shared-neighbour set — every node adjacent to both endpoints (co-installed software, common users, …) — merged into the pair's render payload, plus `summary.shared_nodes`. |
 | `GET /api/shadow-it` | Outlier-software ranking with whitelist suppression. Each detection carries `first_seen`/`last_seen`/`channels`/`vendor`; `new_within_days=N` keeps only detections first seen inside the window. |
 | `POST /api/authorize-software` | Mark software as approved. |
 | `GET /api/extensions?risk=…&store=…&search=…` | Scored extension inventory. |
