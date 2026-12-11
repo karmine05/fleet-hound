@@ -111,3 +111,4 @@ agentdb.rvf*
 
 # API parity scratch
 .parity/
+qa/
