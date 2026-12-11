@@ -2066,6 +2066,19 @@ input:focus + .slider {
     transition: width var(--dur-hero) var(--ease-out);
 }
 
+.mix-seg--clickable {
+    cursor: pointer;
+}
+
+.mix-seg--clickable:hover {
+    filter: brightness(1.25);
+}
+
+.mix-seg--clickable:focus-visible {
+    outline: 2px solid var(--text-primary);
+    outline-offset: 1px;
+}
+
 .mix-legend {
     display: flex;
     flex-wrap: wrap;

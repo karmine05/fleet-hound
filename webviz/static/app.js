@@ -3932,7 +3932,18 @@ const SHADOW_MIX = [
     { key: 'high_risk', label: 'High-risk categories', color: 'var(--danger)' },
     { key: 'version_sprawl', label: 'Version sprawl', color: 'var(--caution)' },
     { key: 'rare_next_to_bad', label: 'Rare next to bad', color: 'var(--warning)' },
+    { key: 'new_swarm', label: 'New-install swarms', color: 'var(--success)' },
+    { key: 'builtin_account', label: 'Default accounts', color: 'var(--type-user)' },
 ];
+
+// _filterShadowByType narrows the detection table to one detection type by
+// driving the existing type filter, then reloading. Used by the mix-ribbon
+// segments so the composition chart doubles as navigation.
+function _filterShadowByType(type) {
+    const sel = document.getElementById('shadow-detection-type-filter');
+    if (sel) sel.value = type;
+    if (typeof loadShadowITDetections === 'function') loadShadowITDetections();
+}
 
 function renderShadowComposition(data) {
     const summary = (data && data.summary) || {};
@@ -3985,6 +3996,23 @@ function renderShadowComposition(data) {
                 const el = document.createElement('div');
                 el.className = 'mix-seg';
                 el.style.background = seg.color;
+                // Known detection types become a filter shortcut; the catch-all
+                // "other" bucket maps to no single type, so it stays inert.
+                if (seg.key !== 'other') {
+                    el.classList.add('mix-seg--clickable');
+                    el.setAttribute('role', 'button');
+                    el.setAttribute('tabindex', '0');
+                    el.title = `Filter to ${seg.label} (${seg.count})`;
+                    el.setAttribute('aria-label', `Filter detections to ${seg.label}: ${seg.count}`);
+                    const filterTo = () => _filterShadowByType(seg.key);
+                    el.addEventListener('click', filterTo);
+                    el.addEventListener('keydown', (e) => {
+                        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                            e.preventDefault();
+                            filterTo();
+                        }
+                    });
+                }
                 bar.appendChild(el);
                 const pct = (seg.count / shown) * 100;
                 requestAnimationFrame(() => { el.style.width = pct + '%'; });
