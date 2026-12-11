@@ -5,7 +5,7 @@
 [![Platform: Fleet](https://img.shields.io/badge/Platform-Fleet-blue?style=for-the-badge&logo=fleet)](https://fleetdm.com)
 [![Graph: Memgraph](https://img.shields.io/badge/Graph-Memgraph-brightgreen?style=for-the-badge&logo=neo4j)](https://memgraph.com)
 
-Fleet Hound pulls hosts, users, and installed-software inventory from a [Fleet](https://fleetdm.com) MDM/osquery server, builds an `(:User)-[:USES]->(:Host)<-[:INSTALLED_ON]-(:Software)` graph in [Memgraph](https://memgraph.com), enriches software nodes with [Wikipedia](https://www.wikipedia.org) categories, and serves a Go web dashboard for blast-radius queries, pairwise relationship tracing, Shadow IT detection, extension risk, and per-snapshot graph diffs.
+Fleet Hound pulls hosts, users, and installed-software inventory from a [Fleet](https://fleetdm.com) MDM/osquery server, builds an `(:User)-[:USES]->(:Host)<-[:INSTALLED_ON]-(:Software)` graph in [Memgraph](https://memgraph.com), enriches software nodes with categories and descriptions from the VS Code Marketplace, Homebrew, and Wikipedia (fallback), and serves a Go web dashboard for blast-radius queries, pairwise relationship tracing, Shadow IT detection, extension risk, and per-snapshot graph diffs.
 
 Everything ships as two containers. There is no host-side Go toolchain or dev server in the supported path: the `webviz` image is a single static `fleethound` binary on distroless.
 
@@ -25,7 +25,7 @@ Everything ships as two containers. There is no host-side Go toolchain or dev se
 | **Shadow IT Detection** | Flags software a user deliberately installed that is rare across the fleet, high-risk by category, or version-sprawled — each detection with first/last seen, install channels, and vendor, and a "new only" window filter. | `GET /api/shadow-it`, `internal/catalog/shadow_it_filter.go` |
 | **Extension Threat Intel** | Scores every browser extension (capability, trust, blocklist, rarity, install base) and plots prevalence × risk. | `internal/extintel`, `internal/extworker`, `GET /api/extensions` |
 | **Extension Removal** | Removes a browser extension from selected hosts with a one-off Fleet script, and can block reinstall. Off by default. | `internal/remediate`, `internal/api/remediation`, `POST /api/extensions/uninstall` |
-| **Wikipedia Enrichment** | Background worker attaches `category` + `description` to `Software` nodes; single-leader via a `flock` on the config volume. | `internal/enrich`, `fleethound categorize` |
+| **Software Enrichment** | Background worker attaches `category` + `description` to `Software` nodes via resolver back-channels — VS Code Marketplace, Homebrew formula API, cached Homebrew Cask index — with Wikipedia REST as fallback and OS-plumbing names filtered out of the queue. Every field records its source in `categorization_source`. Single-leader via a `flock` on the config volume. | `internal/enrich` (`resolvers.go`), `fleethound categorize` |
 | **Graph Snapshots & Diff** | Streams the full graph to gzipped JSONL per ETL run; the UI diffs any two snapshots by node, edge, and property. | `internal/snapshot`, `GET /api/snapshots`, `GET /api/diff` |
 | **Software Authorization** | Operators approve software, mutating Shadow IT scoring on the next read. Persisted atomically. | `POST /api/authorize-software` |
 | **Operator-State Backup** | Checksummed archives of everything in `config/` that isn't rebuildable (approvals, publisher trust, threat feeds, audit log, watermarks; snapshots optional). `clear-db` refuses to wipe without a fresh backup. | `fleethound backup`, `internal/backup` |
@@ -97,7 +97,7 @@ Snapshot timeline, delta ribbon, and a filterable diff. Ids are searchable; each
                             │ Bolt
                             ▼
                    ┌──────────────────┐    ┌──────────────────┐
-                   │   Memgraph       │◀───│ internal/enrich, │  (Wikipedia REST API)
+                   │   Memgraph       │◀───│ internal/enrich, │  (Marketplace / Homebrew / Wiki)
                    │   :7687          │    │   extworker      │  (store metadata)
                    └────────┬─────────┘    └──────────────────┘
                             │ Bolt
@@ -166,7 +166,7 @@ docker compose exec -T webviz fleethound etl
 docker compose exec -T webviz fleethound etl --full-scan
 docker compose exec -T webviz fleethound etl --teams 1,2
 
-# Wikipedia enrichment only
+# Software enrichment only (Marketplace / Homebrew / Wikipedia)
 docker compose exec -T webviz fleethound categorize --limit 0
 
 # Wipe the graph + watermarks, then re-baseline.
@@ -222,7 +222,7 @@ Other subcommands: `serve` (the dashboard, image default), `backup`, `clear-db`,
 | `--debug-auth` | Print auth status code + a 300-char body snippet. |
 | `--teams 1,2,3` | Fleet team IDs to scan. **Required**: falls back to `OODA_TEAMS`, prompts on a TTY, otherwise exits listing the teams. ETL never scans all teams by default. |
 | `--full-scan` | Ignore the watermark and re-fetch every host. |
-| `--complete-enrichment` | Enrich every uncategorized `Software` node via Wikipedia (slow). |
+| `--complete-enrichment` | Enrich every uncategorized `Software` node via the resolver back-channels, falling back to Wikipedia (slow). |
 | `--enrich-software "Slack,Zoom"` | Force enrichment for specific names. |
 | `--dump-host-sample` | Write the first host object next to the state file and exit. |
 | `--list-teams` | Print the Fleet team table and exit. |
@@ -245,7 +245,7 @@ Other subcommands: `serve` (the dashboard, image default), `backup`, `clear-db`,
 | `BACKUP_DIR` | no | Archive directory for `fleethound backup`. Default `<config>/backups`. |
 | `BACKUP_RETAIN_DAYS` / `BACKUP_RETAIN_MAX` | no | Backup retention: 30 days / 50 archives. |
 | `DEBUG` | no | Extractor + auth diagnostics. |
-| `ENRICHER_ENABLED` / `_INTERVAL_SEC` / `_BATCH_SIZE` | no | Wikipedia worker tuning. |
+| `ENRICHER_ENABLED` / `_INTERVAL_SEC` / `_BATCH_SIZE` | no | Enrichment worker tuning (Marketplace / Homebrew / Wikipedia resolvers). |
 | `KNOWN_PUBLISHERS_FILE` | no | Override path of the known-good extension publisher list (default `config/known_publishers.json`). Edit that file to trust a publisher: add an entry with `name`, `added_at` (ISO 8601 UTC) and, for Chrome/Brave/Vivaldi/Opera, `chrome_publisher_ids` (the `u…` ID from the listing's publisher link). For Firefox, add `amo_author_ids` (integer `authors[].id` from `https://addons.mozilla.org/api/v5/addons/addon/<guid>/`). For Edge (no publisher ID in its store), list individual extensions in `edge_extension_ids`; they count only while the Edge store lists them as public. For Safari, add `apple_team_ids` (the 10-character code-signing team of the extension's containing app, e.g. `codesign -dv /Applications/X.app` → `TeamIdentifier`). Every store trusts only these IDs; `match_names` are display-only. Applied on the next scoring cycle; no rebuild. |
 | `EXTENSION_THREAT_FEEDS_FILE` | no | Override path of the open threat-feed list (default `config/extension_threat_feeds.json`). Every fleet extension is matched against every feed each cycle. Add a feed with `name`, `url` (https), `format` (`csv`), `platform` (`chromium` or `firefox`), `id_field`, optional `reason_field`/`source_field`/`date_field`, and `added_at`. Ships with MalExt Sentry (CC BY 4.0). Feed health and per-store enrichment coverage appear in `GET /api/extensions/status` (`threat_feeds`, `coverage`) and on the Extensions tab status line. |
 | `EXTENSION_WORKER_ENABLED` / `_INTERVAL_SEC` / `_BATCH_SIZE` / `_PARALLELISM` | no | Extension intel worker tuning. |
@@ -282,7 +282,7 @@ All routes are under `/api/`. Send the token as `Authorization: Bearer <token>` 
 | `GET /api/snapshots?limit=N` | Snapshot list, newest first (default 100, max 500). |
 | `GET /api/diff?from=<ts>&to=<ts>` | Per-property, node, and edge diff between two snapshots. |
 | `GET /api/ooda/status`, `/findings`, `/cycles`, `POST /trigger` | OODA supervisor introspection. |
-| `GET /api/enricher/status`, `POST /api/enricher/trigger` | Wikipedia enricher introspection. |
+| `GET /api/enricher/status`, `POST /api/enricher/trigger` | Enricher introspection (resolver + Wikipedia worker). |
 
 ---
 
@@ -296,7 +296,7 @@ Premise: **ubiquitous software is sanctioned; rare software is suspect.** Five d
 
 **Detectors:**
 1. **Outlier (rarity)** — flag software installed on ≤ `max(2, platform_hosts × SHADOW_IT_OUTLIER_PCT)` hosts of its platform, so 1-of-10 Linux ≠ 1-of-100 Windows. `host_count == 1` → high risk, else medium.
-2. **High-risk category** — curated brand list (remote access, personal file sync, personal messaging, crypto miners, Tor/VPN). Word-boundary match on enriched Wikipedia category first, then name. Always high risk.
+2. **High-risk category** — curated brand list (remote access, personal file sync, personal messaging, crypto miners, Tor/VPN). Word-boundary match on the enriched category first, then name. Always high risk.
 3. **Version sprawl** — more than two distinct versions of one title across the fleet.
 4. **Built-in / service accounts** — built-in and service accounts (`catalog.BuiltinAccountList`) doing day-to-day work; counted as findings and hidden behind a toggle in the UI.
 5. **New-install swarms** — a host whose inventory gained ≥3 first-seen installs inside a window (`swarm_days`, default 7; `0` disables). A burst of new tools is the tool-drop / fresh-onboarding shape; `first_seen` is only stamped at edge creation, so this reports genuine discoveries, not re-sync noise. The same shape also feeds the OODA Decide phase (`new_swarm` findings).

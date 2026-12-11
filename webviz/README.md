@@ -68,7 +68,7 @@ internal/
 ├── server/              # HTTP server, auth, security headers, worker lifecycle
 ├── api/                 # one package per endpoint group (entities, graphapi, shadowit, workersapi)
 ├── api/graphapi/sample.go  # degree-ranked, type-balanced sampler for the Command Deck
-├── enrich/              # Wikipedia categorization (leader-elected, cached)
+├── enrich/              # Software categorization: Marketplace/Homebrew resolvers → Wikipedia fallback (leader-elected, cached)
 ├── extworker/           # extension metadata + risk scoring (leader-elected, cached)
 └── ooda/                # Observe→Orient→Decide→Act supervisor
 webviz/
@@ -108,7 +108,7 @@ All routes are under `/api/` and require the token except `/api/health`.
 | `GET /api/extensions/uninstall/jobs?key=…`, `GET /api/extensions/uninstall/script?key=…&os=…&block=…` | Latest run per host; the exact script for review. |
 | `GET /api/snapshots?limit=N` | Newest-first snapshot metadata (all by default; `limit` caps at 500). |
 | `GET /api/diff?from=<ts>&to=<ts>` | Added/removed/changed nodes, edges, and properties. |
-| `GET /api/enricher/status`, `POST /api/enricher/trigger` | Wikipedia worker. |
+| `GET /api/enricher/status`, `POST /api/enricher/trigger` | Enrichment worker (Marketplace/Homebrew/Wikipedia). |
 | `GET /api/ooda/status`, `/findings`, `/cycles`, `POST /api/ooda/trigger` | Autonomy supervisor. |
 
 Errors are JSON: `{"error": "...", "message": "..."}` with a 4xx/5xx status. Detail text is only included when `WEBVIZ_DEBUG_ERRORS=true`.
@@ -128,7 +128,7 @@ Read from the container environment (supplied by `.env` through Compose):
 | `STATE_FILE` | `/app/config/.state.json` | Compose sets it; the rootfs is read-only. |
 | `SNAPSHOT_DIR` | `config/snapshots` | Under the `/app/config` mount. |
 | `SNAPSHOT_RETAIN_DAYS` / `SNAPSHOT_RETAIN_MAX` | `30` / `5000` | Pruned after each ETL run. |
-| `ENRICHER_ENABLED`, `ENRICHER_INTERVAL_SEC`, `ENRICHER_BATCH_SIZE` | `true` / worker defaults | Wikipedia categorization. |
+| `ENRICHER_ENABLED`, `ENRICHER_INTERVAL_SEC`, `ENRICHER_BATCH_SIZE` | `true` / worker defaults | Software categorization (Marketplace/Homebrew/Wikipedia). |
 | `EXTENSION_WORKER_ENABLED`, `_INTERVAL_SEC`, `_BATCH_SIZE`, `_PARALLELISM` | `true` / worker defaults | Extension intel. |
 | `EXTENSION_UNINSTALL_ENABLED` | `false` | Extension removal through Fleet scripts. Needs `FLEET_URL` and a `FLEET_API_TOKEN` with a maintainer or admin role. See the root README. |
 | `EXTENSION_UNINSTALL_WINDOWS` | `false` | Second opt-in for Windows hosts. |
@@ -142,7 +142,7 @@ Read from the container environment (supplied by `.env` through Compose):
 - `/api/graph/full` without `sample` returns everything; the Overview always asks for a sample (`120` desktop, fewer on phones) so first paint stays cheap.
 - Long force simulations are bounded; labels are counter-scaled and decluttered rather than rendered for every node.
 - Blast-radius and Shadow IT queries are scoped by team/platform/label before traversal, so the walk never starts from the whole graph.
-- Workers are leader-elected with `flock` locks, so two server processes sharing `/app/config` don't double-hit Wikipedia or the extension stores.
+- Workers are leader-elected with `flock` locks, so two server processes sharing `/app/config` don't double-hit the enrichment sources (Marketplace, Homebrew, Wikipedia) or the extension stores.
 
 ## Troubleshooting
 
