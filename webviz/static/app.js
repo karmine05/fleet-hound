@@ -6369,11 +6369,16 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const exportBtn = document.getElementById('shadow-export-csv-btn');
     if (exportBtn) exportBtn.addEventListener('click', exportShadowDetectionsCsv);
-    // The new-window filter reloads server-side on change (the count is a
-    // query, not a client filter), unlike the per-column table inputs.
-    const newFilter = document.getElementById('shadow-new-filter');
-    if (newFilter) newFilter.addEventListener('change', () => {
-        if (typeof loadShadowITDetections === 'function') loadShadowITDetections();
+    // Every Shadow IT filter select is a server-side parameter; reload on
+    // change. (Delegated on the view so none of them — risk, detection
+    // type, software type, counts, first-seen window — can be forgotten
+    // again; previously only Refresh picked up new values.)
+    const shadowView = document.getElementById('shadow-it-view');
+    if (shadowView) shadowView.addEventListener('change', (e) => {
+        if (e.target && e.target.tagName === 'SELECT' &&
+            typeof loadShadowITDetections === 'function') {
+            loadShadowITDetections();
+        }
     });
     const blastExport = document.getElementById('blast-export-csv-btn');
     if (blastExport) blastExport.addEventListener('click', exportBlastCsv);

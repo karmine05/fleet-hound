@@ -32,6 +32,11 @@ const (
 	cacheMax = 64               // _SHADOW_CACHE_MAX
 )
 
+// minSwarmNewInstalls is the least number of first-seen installs inside the
+// swarm window that marks one host as a new-install swarm (tool-drop /
+// fresh-onboarding shape).
+const minSwarmNewInstalls = 3
+
 // extBandToLevel maps extension worker bands to Shadow IT levels (the Shadow
 // IT UI has no "critical").
 var extBandToLevel = map[string]string{"critical": "high", "high": "high", "medium": "medium", "low": "low"}
@@ -947,6 +952,93 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"recommendation": "Disable or rename default accounts and confirm they are not used for day-to-day work. Review recent activity on hosts where present.",
 					"details":        fmt.Sprintf("Built-in account present on %d host(s).", hostCount),
 					"risk_reason":    riskReason,
+				})
+				counter++
+			}
+		}
+	}
+
+	// ===== DETECTION 5: New-install swarms =====
+	// A host that gained several new installs inside a short window is the
+	// classic tool-drop / fresh-onboarding shape: worth a human look even
+	// when every individual package looks innocent. Window is its own knob
+	// (swarm_days, default 7) because it answers a different question than
+	// the new_within_days table filter.
+	swarmDays := httpx.ArgInt(r, "swarm_days", 7)
+	if swarmDays <= 0 {
+		swarmDays = 0 // explicit off switch
+	}
+	if detectionTypeFilter == "all" || detectionTypeFilter == "new_swarm" {
+		swarmCutoff := time.Now().UTC().AddDate(0, 0, -swarmDays).
+			Format("2006-01-02T15:04:05.000000+00:00")
+		swarmQuery := fmt.Sprintf(`
+                MATCH (h:Host)<-[io:INSTALLED_ON]-(s:Software)
+                WHERE 1=1 %s AND io.first_seen >= $swarm_cutoff
+                WITH h,
+                     collect(DISTINCT s.name) AS names,
+                     min(io.first_seen) AS first_seen,
+                     max(io.last_seen) AS last_seen,
+                     collect(DISTINCT io.source) AS channels
+                WHERE size(names) >= %d
+                RETURN h.hostname AS hostname, h.platform AS platform,
+                       names, first_seen, last_seen, channels,
+                       size(names) AS new_count
+                ORDER BY new_count DESC, hostname ASC
+                LIMIT 50
+            `, scope, minSwarmNewInstalls)
+		rows, err := d.DB.Query(ctx, swarmQuery, mergeParams(filterParams, map[string]any{
+			"swarm_cutoff": swarmCutoff,
+		}))
+		if err != nil {
+			return 0, nil, fmt.Errorf("new-install swarm query: %w", err)
+		}
+		for _, rec := range rows {
+			hostname := graphdb.AsString(rec["hostname"])
+			if hostname == "" {
+				continue
+			}
+			newCount := asInt(rec["new_count"])
+			firstSeen := graphdb.AsString(rec["first_seen"])
+			if !seenCutoff.IsZero() && !recentFirstSeen(firstSeen, seenCutoff) {
+				continue
+			}
+			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, 1) {
+				continue
+			}
+			if riskFilter == "all" || riskFilter == "high" {
+				names := stringsOf(rec["names"])
+				shown := names
+				if len(shown) > 8 {
+					shown = shown[:8]
+				}
+				ellipsis := ""
+				if len(names) > 8 {
+					ellipsis = ", …"
+				}
+				platforms := []any{}
+				if p := graphdb.AsString(rec["platform"]); p != "" {
+					platforms = append(platforms, p)
+				}
+				detections = append(detections, map[string]any{
+					"id":             fmt.Sprintf("swarm_%d", counter),
+					"software_name":  hostname,
+					"display_name":   fmt.Sprintf("%d new installs on %s", newCount, hostname),
+					"software_type":  "Fleet Activity",
+					"risk_level":     "high",
+					"category":       "Recent Activity",
+					"detection_type": "new_swarm",
+					"host_count":     1,
+					"affected_hosts": []any{hostname},
+					"affected_users": []string{},
+					"platforms":      platforms,
+					"version":        "—",
+					"vendor":         "",
+					"first_seen":     firstSeen,
+					"last_seen":      graphdb.AsString(rec["last_seen"]),
+					"channels":       channelList(rec["channels"]),
+					"recommendation": fmt.Sprintf("Review each install first seen on %s in the last %d day(s); a burst of new tools is a tool-drop or fresh-onboarding shape.", hostname, swarmDays),
+					"details":        fmt.Sprintf("%d software first seen on this host in the last %d day(s): %s%s", newCount, swarmDays, strings.Join(shown, ", "), ellipsis),
+					"risk_reason":    fmt.Sprintf("Risk is HIGH: %d installs first appeared on this host within %d day(s) — verify each one was deliberate.", newCount, swarmDays),
 				})
 				counter++
 			}
