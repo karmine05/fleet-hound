@@ -918,6 +918,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
                      collect(DISTINCT io.source) AS channels
                 WHERE size(names) >= %d
                 RETURN h.hostname AS hostname, h.platform AS platform,
+                       h.fleet_host_id AS fleet_host_id,
                        names, first_seen, last_seen, channels,
                        size(names) AS new_count
                 ORDER BY new_count DESC, hostname ASC
@@ -956,7 +957,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				if p := graphdb.AsString(rec["platform"]); p != "" {
 					platforms = append(platforms, p)
 				}
-				detections = append(detections, map[string]any{
+				det := map[string]any{
 					"id":             fmt.Sprintf("swarm_%d", counter),
 					"software_name":  hostname,
 					"display_name":   fmt.Sprintf("%d new installs on %s", newCount, hostname),
@@ -976,7 +977,15 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"recommendation": fmt.Sprintf("Review each install first seen on %s in the last %d day(s); a burst of new tools is a tool-drop or fresh-onboarding shape.", hostname, swarmDays),
 					"details":        fmt.Sprintf("%d software first seen on this host in the last %d day(s): %s%s", newCount, swarmDays, strings.Join(shown, ", "), ellipsis),
 					"risk_reason":    fmt.Sprintf("Risk is HIGH: %d installs first appeared on this host within %d day(s) — verify each one was deliberate.", newCount, swarmDays),
-				})
+				}
+				// Give the graph jump a typed host seed so a swarm finding
+				// deep-links to the host (host_<fleet_host_id>); absent when
+				// the Host node has no fleet_host_id, and the UI then shows
+				// no jump. Additive: no existing field changes.
+				if fid := rec["fleet_host_id"]; fid != nil {
+					det["host_fleet_id"] = fid
+				}
+				detections = append(detections, det)
 				counter++
 			}
 		}

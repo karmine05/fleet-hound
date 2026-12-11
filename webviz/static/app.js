@@ -3961,9 +3961,13 @@ function showDetectionDetails(detection) {
 
     // Pillar D: findings deep-link into the graph. Builtin accounts are
     // users, everything else that names software links to it; swarm rows
-    // carry a hostname (not a typed host id), so they get no jump.
+    // carry the host's fleet_host_id, so they link to the host seed
+    // (host_<id>) and the analyst lands on the machine the burst happened
+    // on. Swarms without a fleet_host_id still get no jump.
     let graphId = '';
-    if (detection.software_name && detection.detection_type === 'builtin_account') {
+    if (detection.detection_type === 'new_swarm' && detection.host_fleet_id != null) {
+        graphId = 'host_' + detection.host_fleet_id;
+    } else if (detection.software_name && detection.detection_type === 'builtin_account') {
         graphId = 'user_' + detection.software_name;
     } else if (detection.software_name && detection.detection_type !== 'new_swarm') {
         graphId = 'software_' + detection.software_name;
