@@ -579,10 +579,12 @@ function loadThemePreference() {
 // shown aren't part of the label" bug got fixed (May 2026).
 function _buildGraphScopeParams() {
     const params = new URLSearchParams();
-    const teamEl = document.getElementById('team-filter');
-    if (teamEl && teamEl.value && teamEl.value !== 'all') {
-        params.set('team', teamEl.value);
-    }
+    // Team / platform come from the shared scope, not the dropdowns:
+    // a #scope= hash applies before the selects are populated, and the
+    // query builder must see the scope immediately (B1 deep links).
+    const tp = TeamPlatformScope.get();
+    if (tp.team && tp.team !== 'all') params.set('team', tp.team);
+    if (tp.platform && tp.platform !== 'all') params.set('platform', tp.platform);
     const scope = SessionLabelScope.get();
     if (scope.labels && scope.labels.length > 0) {
         params.set('labels', scope.labels.join(','));
@@ -1506,8 +1508,9 @@ function performLocalFiltering(searchTerm, nodeTypeFilter, platformFilter) {
 function clearSearch() {
     document.getElementById('search-input').value = '';
     document.getElementById('node-type-filter').value = 'all';
-    document.getElementById('platform-filter').value = 'all';
-    document.getElementById('team-filter').value = 'all';
+    // 'local': syncs the selects + rail but skips the graph refetch —
+    // clearSearch re-renders from the unscoped cache it already holds.
+    TeamPlatformScope.set({ team: 'all', platform: 'all' }, 'local');
     d3.selectAll('.node').classed('highlight-node', false);
     d3.selectAll('.link').classed('highlight-link', false);
     currentData = allGraphData;
@@ -1957,6 +1960,11 @@ function loadTeams() {
                 if (shadowTeamFilter) shadowTeamFilter.appendChild(option.cloneNode(true));
             });
 
+            // Mirror the shared scope onto the freshly populated
+            // selects (a #scope= hash may have applied while the
+            // options did not exist yet).
+            TeamPlatformScope.resync();
+
             // Deep-link straight into Shadow IT: its first load ran
             // before the team list arrived and saw no scope.
             if (activeView === 'shadow-it') loadShadowITDetections();
@@ -2096,9 +2104,122 @@ const SoftwareScope = (function () {
 // ========================================
 // Scope rail — visible cross-view scope indicator (labels + software)
 // ========================================
+// ========================================
+// TeamPlatformScope — B1: team + platform as one global scope
+// ========================================
+// Same pattern as SessionLabelScope / SoftwareScope: the scope lives in
+// sessionStorage, the toolbar selects are mirrors of it, and every view
+// reads the same two values. A change on any select syncs the others;
+// the scope-rail chips and the #scope= hash ride on notify().
+// origin: 'ui'    = user picked a select (full side effects),
+//         'hash'  = deep link applied at boot (no graph refetch —
+//                   loadGraph runs right after and reads the module),
+//         'local' = clearSearch() (no graph refetch — it re-renders
+//                   from cache).
+const TEAM_SELECT_IDS = ['team-filter', 'blast-team-filter', 'shadow-team-filter-new'];
+const PLATFORM_SELECT_IDS = ['platform-filter', 'shadow-platform-filter-new'];
+
+const TeamPlatformScope = (function () {
+    const KEY = 'fleethound.teamPlatformScope';
+    let listeners = [];
+
+    function read() {
+        try {
+            const raw = sessionStorage.getItem(KEY);
+            if (raw) {
+                const p = JSON.parse(raw);
+                if (p && typeof p.team === 'string' && typeof p.platform === 'string') {
+                    return { team: p.team, platform: p.platform };
+                }
+            }
+        } catch (e) { /* ignore — fall through to default */ }
+        return { team: 'all', platform: 'all' };
+    }
+
+    function syncDropdowns() {
+        const scope = read();
+        const apply = (id, value) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            for (const opt of el.options) {
+                if (opt.value === value && !opt.disabled) { el.value = value; return; }
+            }
+        };
+        TEAM_SELECT_IDS.forEach((id) => apply(id, scope.team));
+        PLATFORM_SELECT_IDS.forEach((id) => apply(id, scope.platform));
+    }
+
+    function notify(scope, origin) {
+        listeners.forEach((fn) => {
+            try { fn(scope, origin); } catch (e) { console.warn('TeamPlatformScope listener:', e); }
+        });
+    }
+
+    function write(next, origin) {
+        try {
+            if (next.team === 'all' && next.platform === 'all') sessionStorage.removeItem(KEY);
+            else sessionStorage.setItem(KEY, JSON.stringify(next));
+        } catch (e) { /* sessionStorage may be disabled — degrade gracefully */ }
+        syncDropdowns();
+        notify(next, origin);
+    }
+
+    return {
+        get: read,
+        set(patch, origin) {
+            write(Object.assign(read(), patch), origin || 'ui');
+        },
+        clear() { write({ team: 'all', platform: 'all' }, 'ui'); },
+        subscribe(fn) { listeners.push(fn); },
+        syncDropdowns,
+        // Mirror the scope onto freshly populated selects AND tell the
+        // rail to re-render with real option labels (a deep link can
+        // apply before /api/teams has populated anything). Origin
+        // 'sync' is refresh-quiet like 'hash'.
+        resync() {
+            syncDropdowns();
+            notify(read(), 'sync');
+        },
+    };
+})();
+
+function _initTeamPlatformScope() {
+    const wire = (id, field) => {
+        const el = document.getElementById(id);
+        if (!el || el.dataset.tpWired) return;
+        el.dataset.tpWired = '1';
+        el.addEventListener('change', () => {
+            const patch = {};
+            patch[field] = el.value;
+            TeamPlatformScope.set(patch, 'ui');
+        });
+    };
+    TEAM_SELECT_IDS.forEach((id) => wire(id, 'team'));
+    PLATFORM_SELECT_IDS.forEach((id) => wire(id, 'platform'));
+    TeamPlatformScope.subscribe((scope, origin) => {
+        // Graph refetch: active view reloads now, hidden view marks
+        // stale so the next switch-to-Graph picks the new scope up.
+        if (origin !== 'hash' && origin !== 'local' && origin !== 'sync'
+            && typeof _scheduleGraphRefresh === 'function') {
+            _scheduleGraphRefresh('team-platform-scope');
+        }
+        // Shadow IT loads once per page; force a truthful reload on the
+        // next entry when the scope changed while the view was hidden.
+        const shadowView = document.getElementById('shadow-it-view');
+        const shadowActive = !!(shadowView && shadowView.classList.contains('active'));
+        if (!shadowActive && window.shadowITLoaded) window.shadowITLoaded = false;
+    });
+}
+if (document.readyState !== 'loading') {
+    _initTeamPlatformScope();
+} else {
+    document.addEventListener('DOMContentLoaded', _initTeamPlatformScope);
+}
+
 const _SCOPE_FIELD_LABELS = {
     label: 'label', category: 'category', family: 'family',
     vendor: 'vendor', kinds: 'kinds', source: 'source',
+    team: 'team', platform: 'platform',
 };
 
 function _initScopeRail() {
@@ -2143,6 +2264,24 @@ function _initScopeRail() {
             count += 1;
             chipsEl.appendChild(chipEl(field, sw[field], () => SoftwareScope.clearField(field)));
         });
+        const tp = TeamPlatformScope.get();
+        if (tp.team && tp.team !== 'all') {
+            count += 1;
+            let teamName = tp.team;
+            const teamEl = document.getElementById('team-filter');
+            if (teamEl) {
+                for (const opt of teamEl.options) {
+                    if (opt.value === tp.team) { teamName = opt.textContent; break; }
+                }
+            }
+            chipsEl.appendChild(chipEl('team', teamName, () => TeamPlatformScope.set({ team: 'all' })));
+        }
+        if (tp.platform && tp.platform !== 'all') {
+            count += 1;
+            chipsEl.appendChild(chipEl('platform',
+                tp.platform.charAt(0).toUpperCase() + tp.platform.slice(1),
+                () => TeamPlatformScope.set({ platform: 'all' })));
+        }
         if (count === 0) {
             // Empty state — the rail stays in the DOM with muted styling
             // so toolbar position stays stable (no layout shift on clear,
@@ -2151,7 +2290,7 @@ function _initScopeRail() {
             clearBtn.hidden = true;
             const hint = document.createElement('span');
             hint.className = 'scope-rail-hint';
-            hint.textContent = 'none — pick labels on Graph / Blast Radius / Shadow IT, or click a tile on the Software tab';
+            hint.textContent = 'none — pick labels, team or platform on Graph / Blast Radius / Shadow IT, or click a tile on the Software tab';
             chipsEl.appendChild(hint);
             return;
         }
@@ -2160,17 +2299,19 @@ function _initScopeRail() {
     }
 
     clearBtn.addEventListener('click', () => {
-        // CONTRACT: Clear scope removes the LABEL scope and the software
-        // taxonomy scope. Team / platform / type / search filters in the
-        // toolbar are independent and stay exactly as the user set them.
+        // CONTRACT: Clear scope removes the LABEL scope, the software
+        // taxonomy scope, and the team / platform scope — everything on
+        // the rail. Type / search filters in the toolbar stay as set.
         SessionLabelScope.clear();
         SoftwareScope.clear();
+        TeamPlatformScope.clear();
         if (typeof showStatus === 'function') {
-            showStatus('Scope cleared. Team / platform / type filters preserved.');
+            showStatus('Scope cleared — labels, software taxonomy, team and platform reset.');
         }
     });
     SessionLabelScope.subscribe(render);
     SoftwareScope.subscribe(render);
+    TeamPlatformScope.subscribe(render);
     render();
 }
 // Wire the rail once at module-load time. Safe to call multiple times
@@ -2198,6 +2339,9 @@ function _writeScopeHash() {
     }
     const sw = SoftwareScope.get();
     SoftwareScope.fields.forEach((f) => { if (sw[f]) params.set(f, sw[f]); });
+    const tp = TeamPlatformScope.get();
+    if (tp.team && tp.team !== 'all') params.set('team', tp.team);
+    if (tp.platform && tp.platform !== 'all') params.set('platform', tp.platform);
     const qs = params.toString();
     const hash = qs ? '#scope=' + encodeURIComponent(qs) : '';
     try {
@@ -2218,12 +2362,17 @@ function _readScopeHash() {
         const patch = {};
         SoftwareScope.fields.forEach((f) => { const v = params.get(f); if (v) patch[f] = v; });
         if (Object.keys(patch).length) SoftwareScope.set(patch);
+        const tpPatch = {};
+        if (params.get('team')) tpPatch.team = params.get('team');
+        if (params.get('platform')) tpPatch.platform = params.get('platform');
+        if (Object.keys(tpPatch).length) TeamPlatformScope.set(tpPatch, 'hash');
     } finally {
         _scopeHashPaused = false;
     }
 }
 SessionLabelScope.subscribe(() => _writeScopeHash());
 SoftwareScope.subscribe(() => _writeScopeHash());
+TeamPlatformScope.subscribe(() => _writeScopeHash());
 
 // Graph view auto-refresh: when the cross-view label scope changes
 // (e.g., user picks labels on Shadow IT, switches to Graph), re-fetch
@@ -2849,6 +2998,7 @@ function loadPlatforms() {
                     shadowPlatformFilter.appendChild(option);
                 });
             }
+            TeamPlatformScope.resync();
         })
         .catch(error => console.error('Error loading platforms:', error));
 }
