@@ -288,7 +288,7 @@ All routes are under `/api/`. Send the token as `Authorization: Bearer <token>` 
 
 ## How Shadow IT detection works
 
-Premise: **ubiquitous software is sanctioned; rare software is suspect.** Five detectors run over the graph, the software ones sharing one eligibility gate (`internal/catalog/shadow_it_filter.go`).
+Premise: **ubiquitous software is sanctioned; rare software is suspect.** Six detectors run over the graph, the software ones sharing one eligibility gate (`internal/catalog/shadow_it_filter.go`).
 
 **Eligibility gate** — a candidate must be a *deliberate user install*:
 - **In scope:** native apps (`apps`/`programs`/`homebrew_packages`/`chocolatey_packages`) and browser/IDE extensions (`chrome`/`firefox`/`safari`/`ie` extensions, `vscode`/`atom`/`jetbrains` plugins).
@@ -300,6 +300,7 @@ Premise: **ubiquitous software is sanctioned; rare software is suspect.** Five d
 3. **Version sprawl** — more than two distinct versions of one title across the fleet.
 4. **Built-in / service accounts** — built-in and service accounts (`catalog.BuiltinAccountList`) doing day-to-day work; counted as findings and hidden behind a toggle in the UI.
 5. **New-install swarms** — a host whose inventory gained ≥3 first-seen installs inside a window (`swarm_days`, default 7; `0` disables). A burst of new tools is the tool-drop / fresh-onboarding shape; `first_seen` is only stamped at edge creation, so this reports genuine discoveries, not re-sync noise. The same shape also feeds the OODA Decide phase (`new_swarm` findings).
+6. **Rare next to bad** — a rare title (≤ `rare_max` hosts, default 2; `0` disables) sharing a host with flagged software: the high-risk category classifier from detector 2, or a stored `high`/`critical` `risk_band`. Co-residence of a rarely-installed title with a flagged one is the bundle/dropper shape; the detection names the flagged titles and the shared hosts.
 
 `config/whitelist.json` of approved names suppresses matches on the next read.
 

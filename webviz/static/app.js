@@ -3727,6 +3727,7 @@ const SHADOW_MIX = [
     { key: 'outlier', label: 'Outlier software', color: 'var(--accent)' },
     { key: 'high_risk', label: 'High-risk categories', color: 'var(--danger)' },
     { key: 'version_sprawl', label: 'Version sprawl', color: 'var(--caution)' },
+    { key: 'rare_next_to_bad', label: 'Rare next to bad', color: 'var(--warning)' },
 ];
 
 function renderShadowComposition(data) {

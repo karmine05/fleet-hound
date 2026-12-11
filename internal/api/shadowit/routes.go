@@ -37,6 +37,47 @@ const (
 // fresh-onboarding shape).
 const minSwarmNewInstalls = 3
 
+// matchHighRiskCategory mirrors detection 2's classification (Wikidata/DB
+// category match first, word-boundary name/title fallback) and returns the
+// matched category name or "". Shared by detection 2's neighbors — rare
+// title adjacency — which needs the bad set without detection 2's row loop.
+func matchHighRiskCategory(name, display string, dbCategories []string) string {
+	softwareLower := strings.ToLower(name)
+	displayLower := strings.ToLower(display)
+	for _, dbCat := range dbCategories {
+		dbCatLower := strings.ToLower(dbCat)
+		for _, c := range highRiskPatterns {
+			if httpx.WordMatch(strings.ToLower(c.name), dbCatLower) || anyWordMatch(c.patterns, dbCatLower) {
+				return c.name
+			}
+		}
+	}
+	for _, c := range highRiskPatterns {
+		for _, p := range c.patterns {
+			if httpx.WordMatch(p, softwareLower) || httpx.WordMatch(p, displayLower) {
+				return c.name
+			}
+		}
+	}
+	return ""
+}
+
+// intersectStrings returns the elements of a that also appear in b,
+// order-preserving on a; empty when disjoint.
+func intersectStrings(a, b []string) []string {
+	set := make(map[string]struct{}, len(b))
+	for _, v := range b {
+		set[v] = struct{}{}
+	}
+	out := []string{}
+	for _, v := range a {
+		if _, ok := set[v]; ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // extBandToLevel maps extension worker bands to Shadow IT levels (the Shadow
 // IT UI has no "critical").
 var extBandToLevel = map[string]string{"critical": "high", "high": "high", "medium": "medium", "low": "low"}
@@ -1042,6 +1083,137 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				})
 				counter++
 			}
+		}
+	}
+
+	// ===== DETECTION 6: Rare titles next to bad titles =====
+	// A rarely-installed title that shares hosts with high/critical-risk
+	// software is the co-residence shape of a possible bundle or dropper:
+	// the rare title deserves a human look even when its own intel is
+	// thin. rare_max (default 2) is the "rare" knob; 0 turns the
+	// detection off, like swarm_days.
+	rareMax := httpx.ArgInt(r, "rare_max", 2)
+	if rareMax > 0 && (detectionTypeFilter == "all" || detectionTypeFilter == "rare_next_to_bad") {
+		// One pass over installed software with its host lists (bounded
+		// by fleet size), then Go-side: the bad set is whatever the
+		// high-risk classification flags (same patterns detection 2 uses
+		// plus a stored critical/high risk_band); the signal set is the
+		// rare titles sharing a host with the bad set.
+		rows, err := d.DB.Query(ctx, fmt.Sprintf(`
+                MATCH (s:Software)-[io:INSTALLED_ON]->(h:Host)
+                WHERE 1=1 %s
+                RETURN s.name AS name,
+                       coalesce(s.display_name, s.name) AS display_name,
+                       s.category AS db_category, s.wikidata_description AS db_desc,
+                       s.sources AS db_sources,
+                       s.vendor AS vendor, s.risk_band AS risk_band,
+                       collect(DISTINCT h.hostname) AS hosts,
+                       collect(DISTINCT h.platform) AS platforms,
+                       COUNT(DISTINCT h) AS host_count,
+                       min(io.first_seen) AS first_seen,
+                       max(io.last_seen) AS last_seen,
+                       collect(DISTINCT io.source) AS channels
+            `, scope), filterParams)
+		if err != nil {
+			return 0, nil, fmt.Errorf("rare-next-to-bad query: %w", err)
+		}
+		badTitles := map[string][]string{}
+		rareRows := []map[string]any{}
+		for _, rec := range rows {
+			name := graphdb.AsString(rec["name"])
+			if name == "" {
+				continue
+			}
+			// Same eligibility gate as the other software detectors:
+			// OS plumbing and transitive deps are never a signal.
+			if catalog.IsSystemPackage(name, stringsOf(rec["db_category"]), stringsOf(rec["db_sources"])) {
+				continue
+			}
+			hosts := stringsOf(rec["hosts"])
+			band := graphdb.AsString(rec["risk_band"])
+			if matchHighRiskCategory(name, graphdb.AsString(rec["display_name"]),
+				stringsOf(rec["db_category"])) != "" || band == "high" || band == "critical" {
+				badTitles[name] = hosts
+				continue
+			}
+			if asInt(rec["host_count"]) <= int64(rareMax) {
+				rareRows = append(rareRows, rec)
+			}
+		}
+		type adjacency struct {
+			rec   map[string]any
+			bads  []string
+			hosts []string
+		}
+		var flagged []adjacency
+		for _, rec := range rareRows {
+			hosts := stringsOf(rec["hosts"])
+			a := adjacency{rec: rec}
+			for badName, badHosts := range badTitles {
+				if sharedHosts := intersectStrings(hosts, badHosts); len(sharedHosts) > 0 {
+					a.bads = append(a.bads, badName)
+					a.hosts = append(a.hosts, sharedHosts...)
+				}
+			}
+			if len(a.bads) > 0 {
+				flagged = append(flagged, a)
+			}
+		}
+		sort.Slice(flagged, func(i, j int) bool {
+			if len(flagged[i].bads) != len(flagged[j].bads) {
+				return len(flagged[i].bads) > len(flagged[j].bads)
+			}
+			return graphdb.AsString(flagged[i].rec["name"]) < graphdb.AsString(flagged[j].rec["name"])
+		})
+		if len(flagged) > 50 {
+			flagged = flagged[:50]
+		}
+		for _, a := range flagged {
+			rec := a.rec
+			name := graphdb.AsString(rec["name"])
+			firstSeen := graphdb.AsString(rec["first_seen"])
+			if !seenCutoff.IsZero() && !recentFirstSeen(firstSeen, seenCutoff) {
+				continue
+			}
+			rareHosts := asInt(rec["host_count"])
+			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, rareHosts) {
+				continue
+			}
+			sort.Strings(a.bads)
+			shownBad := a.bads
+			if len(shownBad) > 6 {
+				shownBad = shownBad[:6]
+			}
+			ellipsis := ""
+			if len(a.bads) > 6 {
+				ellipsis = ", …"
+			}
+			shownHosts := a.hosts
+			if len(shownHosts) > 6 {
+				shownHosts = shownHosts[:6]
+			}
+			detections = append(detections, map[string]any{
+				"id":             fmt.Sprintf("rare_next_%d", counter),
+				"software_name":  name,
+				"display_name":   fmt.Sprintf("%s sits next to %s on %d host(s)", name, strings.Join(shownBad, ", "), rareHosts),
+				"software_type":  "Software",
+				"risk_level":     "high",
+				"category":       "Co-residence Risk",
+				"detection_type": "rare_next_to_bad",
+				"host_count":     rareHosts,
+				"affected_hosts": stringsOf(rec["hosts"]),
+				"affected_users": []string{},
+				"platforms":      stringsOf(rec["platforms"]),
+				"version":        "—",
+				"vendor":         graphdb.AsString(rec["vendor"]),
+				"first_seen":     firstSeen,
+				"last_seen":      graphdb.AsString(rec["last_seen"]),
+				"channels":       channelList(rec["channels"]),
+				"recommendation": fmt.Sprintf("Verify %s on %s: a rare title sharing hosts with flagged software (%s%s) is a bundle/dropper shape.", name, strings.Join(shownHosts, ", "), strings.Join(shownBad, ", "), ellipsis),
+				"details":        fmt.Sprintf("Installed on %d host(s) fleet-wide, next to flagged software: %s%s", rareHosts, strings.Join(shownBad, ", "), ellipsis),
+				"risk_reason":    fmt.Sprintf("Risk is HIGH: rare title co-resident with %d flagged title(s) — review before the next install wave.", len(a.bads)),
+			})
+			counter++
 		}
 	}
 
