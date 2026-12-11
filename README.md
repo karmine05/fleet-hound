@@ -49,6 +49,12 @@ Mobile keeps the headline numbers and drops the constellation to three labels.
 
 Type is identity (hosts indigo, identities teal, software slate); risk is a halo; size follows degree. Labels are counter-scaled so they stay 11px at any zoom, and a declutter pass drops any that would collide. Click to inspect, double-click to expand, `+` / `−` / `0` for zoom.
 
+Edges read without labels — solid teal = uses, short-dash slate = installed-on, and pivot edges get their own dash plus the hub's colour (dotted gold = category, long-dash purple = vendor, dash-dot = same team) — with legend swatches that appear only while that edge kind is on screen. A **Color** dropdown re-paints in place by type, category, team, vendor, or Shadow-IT **risk** (flagged software fills danger/warning/caution); **Layout** switches between force and an ego-radial sunburst (busiest node centred, peers ringed by hop); **Clusters** draws team/category hulls.
+
+The inspector card is the cockpit: the node's Shadow-IT flag (risk-tinted), its team, platform + OS version, connection count with a neighbour-type breakdown, and — for software and identities — the top teams and platforms their host neighbours carry. **Explore around** presets and the right-click menu pivot to any neighbour kind (its users, its software, hosts with it, co-installed, same category/vendor/team), and taxonomy hubs pivot back to their member cloud.
+
+Exploration has memory: a breadcrumb trail with **←/→ back–forward** (or Alt+←/Alt+→) walks every step, **Views** saves the whole reading state — scope, layout, colours, pins — under a name, and the active scope serialises into a `#scope=` hash so any filtered view is a shareable link.
+
 The pin tray keeps pinned nodes on the canvas; **Find relationships** takes the newest pins (server caps at 8 ids = 28 pairs) with a hops selector, lists each pair's via-chain plus how many nodes the pair shares (co-installed software, common users), and renders any pair — or their union — as a graph subgraph with a trail of crumbs back to the full graph.
 
 ![Security graph](assets/graph.png)
@@ -62,7 +68,7 @@ Impact cascade by default: seed at the centre, then hosts, identities, and platf
 
 ### Shadow IT
 
-Severity ring, detection-mix ribbon, and the filterable detection table. Each detection shows when it first and last appeared and through which channels (brew, programs, …); a **First Seen** window filter (24 h / 7 d / 30 d / 90 d) narrows the table to what just appeared. Approving a title suppresses it on the next read without a re-sync. The CSV export carries the time, channel, and vendor columns.
+Severity ring, a detection-mix ribbon covering all six detectors, and the filterable detection table. The ribbon — and its legend — double as filter shortcuts: click a segment (or Tab to it and press Enter) to narrow the table to that detection type. The table leads with genuine findings — co-residence with known-bad software, new-install swarms, sensitive-category picks — and sinks the bulk outlier noise, then shows when each detection first and last appeared and through which channels (brew, programs, …); a **First Seen** window filter (24 h / 7 d / 30 d / 90 d) narrows the table to what just appeared. Any detection opens a details modal whose **View on graph** lands on the software or host seed with the current scope pre-applied. Approving a title suppresses it on the next read without a re-sync. The CSV export carries the time, channel, and vendor columns.
 
 ![Shadow IT](assets/shadow-it.png)
 
@@ -70,7 +76,7 @@ Severity ring, detection-mix ribbon, and the filterable detection table. Each de
 
 Prevalence × risk matrix over the scored extension inventory, with known-bad, unassessed, and per-store filters.
 
-Open an extension to see its signals and hosts. When [extension removal](#removing-extensions) is on, the same panel removes it from the hosts you select.
+Open an extension to see its signals and hosts; the panel carries a **View on graph** jump that lands on the extension's software seed with the current scope pre-applied. When [extension removal](#removing-extensions) is on, the same panel removes it from the hosts you select.
 
 ![Extensions](assets/extensions.png)
 
