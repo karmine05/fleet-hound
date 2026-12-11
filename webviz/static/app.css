@@ -4839,3 +4839,37 @@ html.theme-fade .modal-panel {
     color: var(--text-tertiary);
     font-size: var(--text-sm);
 }
+
+/* Header trigger for the command palette (discoverability for Cmd/Ctrl+K). */
+.cmdk-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--text-tertiary);
+    cursor: pointer;
+}
+
+.cmdk-trigger:hover {
+    color: var(--text-primary);
+    border-color: var(--text-tertiary);
+}
+
+.cmdk-trigger:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.cmdk-kbd {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    padding: 1px 5px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-tertiary);
+    background: var(--bg-tertiary);
+}

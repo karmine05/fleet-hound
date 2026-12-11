@@ -8938,5 +8938,10 @@ function _initGraphLayoutMode() {
             else if (e.key === 'Escape') { e.preventDefault(); close(); }
         });
         root.querySelector('[data-cmdk-close]').addEventListener('click', close);
+        const trigger = document.getElementById('cmdk-open');
+        if (trigger) trigger.addEventListener('click', open);
+        // Show the platform's modifier, not just Mac's.
+        const kbd = document.getElementById('cmdk-kbd');
+        if (kbd && !/Mac|iPhone|iPad|iPod/.test(navigator.userAgent || '')) kbd.textContent = 'Ctrl K';
     });
 })();
