@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/karmine05/fleet-hound/internal/backup"
 	"github.com/karmine05/fleet-hound/internal/config"
 	"github.com/karmine05/fleet-hound/internal/graphdb"
 )
@@ -249,7 +251,12 @@ func purgeHostState(out io.Writer, stateFile, etlLock, snapshotDir, whitelistFil
 
 // ClearDBMain is `fleethound clear-db [flags]` (clear_db.py): --memgraph-uri,
 // --yes, --state-file, --etl-lock, --snapshot-dir, --whitelist-file,
-// --container-state-file, --keep-schema, --keep-files. Returns the exit code.
+// --container-state-file, --keep-schema, --keep-files, --skip-backup.
+// Returns the exit code.
+//
+// Due diligence: unless --keep-files or --skip-backup is set, a
+// snapshots-inclusive backup of config/ is created first (kind
+// "pre-clear-db"); a failing backup aborts the wipe.
 //
 // Differs from python: answering anything but DELETE now also skips the file
 // purge (python printed "Aborted." and then wiped the files anyway).
@@ -264,6 +271,7 @@ func ClearDBMain(ctx context.Context, args []string) int {
 	containerState := fs.String("container-state-file", defaultClearContainerStateFile, "Path to container-side state file. Set to empty string to skip.")
 	keepSchema := fs.Bool("keep-schema", false, "Drop nodes/edges only; preserve constraints + indexes.")
 	keepFiles := fs.Bool("keep-files", false, "Clear Memgraph only; preserve host-side state files.")
+	skipBackup := fs.Bool("skip-backup", false, "Skip the automatic pre-clear backup of config/ (not recommended).")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -282,6 +290,34 @@ func ClearDBMain(ctx context.Context, args []string) int {
 		case errors.Is(err, errAborted):
 			return 0
 		}
+	}
+
+	// Due diligence: clear-db deletes the snapshot dir and the whitelist —
+	// operator data that cannot be re-derived. Archive it first (snapshots
+	// included, since the purge removes them) and refuse to wipe if the
+	// backup fails. --skip-backup is the only way out.
+	if !*keepFiles && !*skipBackup {
+		// The backup covers <config>/snapshots; a --snapshot-dir pointing
+		// elsewhere would be purged unbacked-up. Warn instead of guessing.
+		if sd, err := filepath.Abs(*snapshotDir); err == nil {
+			if sd != filepath.Clean(filepath.Join(config.ConfigDir(), "snapshots")) {
+				fmt.Fprintf(os.Stderr, "⚠️  --snapshot-dir (%s) is outside the config dir; those snapshots will NOT be in the pre-clear backup.\n", *snapshotDir)
+			}
+		}
+		arch, err := backup.Create(backup.Options{
+			ConfigDir:     config.ConfigDir(),
+			Kind:          "pre-clear-db",
+			Label:         "pre-clear-db",
+			WithSnapshots: true,
+			RetainDays:    config.Int("BACKUP_RETAIN_DAYS", backup.DefaultRetainDays),
+			RetainMax:     config.Int("BACKUP_RETAIN_MAX", backup.DefaultRetainMax),
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "clear-db: pre-clear backup FAILED:", err)
+			fmt.Fprintln(os.Stderr, "Refusing to wipe operator state. Fix the backup problem, or re-run with --skip-backup.")
+			return 1
+		}
+		fmt.Printf("✅ Pre-clear safety backup: %s (%d file(s), snapshots included)\n", arch.Name, arch.Files)
 	}
 
 	user, pass, _ := config.MemgraphAuth()

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/karmine05/fleet-hound/internal/backup"
 	"github.com/karmine05/fleet-hound/internal/enrich"
 	"github.com/karmine05/fleet-hound/internal/etl"
 	"github.com/karmine05/fleet-hound/internal/extintel"
@@ -22,6 +23,7 @@ commands:
   etl          one ETL pass from Fleet into Memgraph
   derive       rebuild the derived taxonomy layer from the current graph
   clear-db     wipe Memgraph and local runtime state
+  backup       archive the operator state in config/ (create/list/verify/restore)
   categorize   enrich uncategorized software via Wikipedia
   selfcheck    run the extension-intel self-check
   healthcheck  GET /api/health on 127.0.0.1:$PORT; exit 0 when healthy
@@ -46,6 +48,8 @@ func main() {
 		code = etl.DeriveMain(ctx, args)
 	case "clear-db":
 		code = etl.ClearDBMain(ctx, args)
+	case "backup":
+		code = backup.Main(args)
 	case "categorize":
 		code = enrich.CategorizeMain(ctx, args)
 	case "selfcheck":
