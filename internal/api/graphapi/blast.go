@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/karmine05/fleet-hound/internal/catalog"
 	"github.com/karmine05/fleet-hound/internal/graphdb"
 	"github.com/karmine05/fleet-hound/internal/hostfilter"
 	"github.com/karmine05/fleet-hound/internal/httpx"
@@ -90,7 +91,10 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	var hostQuery string
+	seed := map[string]any{"type": nodeType, "id": nodeID}
 	if nodeType == "user" {
+		seed["builtin"] = catalog.IsBuiltinAccount(nodeID)
+		seed["superuser"] = catalog.IsSuperuserAccount(nodeID)
 		hostQuery = `
                 MATCH (u:User {username: $id})-[:USES]->(h:Host)
                 WHERE 1=1 ` + teamClause + ` ` + labelFrag + `
@@ -99,7 +103,12 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 	} else {
 		meta, err := db.Single(ctx, "MATCH (s:Software {name: $id}) "+
 			"RETURN s.category AS category, "+
-			"       s.wikidata_description AS description LIMIT 1",
+			"       s.wikidata_description AS description, "+
+			"       s.display_name AS display_name, "+
+			"       s.risk_band AS risk_band, s.risk_score AS risk_score, "+
+			"       coalesce(s.is_builtin, false) AS builtin, "+
+			"       s.vendor AS vendor, "+
+			"       s.first_seen AS first_seen, s.last_seen AS last_seen LIMIT 1",
 			map[string]any{"id": nodeID})
 		if err != nil {
 			return err
@@ -107,6 +116,16 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 		metrics["category"], metrics["description"] = nil, nil
 		if meta != nil {
 			metrics["category"], metrics["description"] = meta["category"], meta["description"]
+			// Seed risk context the operator already has elsewhere: the
+			// extension worker's band/score, built-in flag, vendor and the
+			// first/last seen the graph tracks for the software node.
+			seed["display_name"] = meta["display_name"]
+			seed["risk_band"] = meta["risk_band"]
+			seed["risk_score"] = meta["risk_score"]
+			seed["builtin"] = meta["builtin"]
+			seed["vendor"] = meta["vendor"]
+			seed["first_seen"] = meta["first_seen"]
+			seed["last_seen"] = meta["last_seen"]
 		}
 		hostQuery = `
                 MATCH (s:Software {name: $id})-[:INSTALLED_ON]->(h:Host)
@@ -144,6 +163,29 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	metrics["platform_diversity"] = len(detailPlatforms)
+
+	// Related-software spread (software seed): what else shares the seed's
+	// hosts. Co-install overlap is the footprint that makes the blast
+	// radius bigger than the seed alone; bounded to the top 10.
+	related := []any{}
+	if nodeType == "software" && len(hosts) > 0 {
+		relRows, err := db.Query(ctx, `
+                MATCH (s:Software {name: $id})-[:INSTALLED_ON]->(h:Host)
+                WHERE 1=1 `+teamClause+` `+labelFrag+`
+                MATCH (o:Software)-[:INSTALLED_ON]->(h)
+                WHERE o.name <> $id
+                RETURN o.name AS name, count(DISTINCT h) AS overlap
+                ORDER BY overlap DESC, name ASC
+                LIMIT 10
+            `, params)
+		if err != nil {
+			return err
+		}
+		for _, rr := range relRows {
+			ov, _ := graphdb.AsInt64(rr["overlap"])
+			related = append(related, map[string]any{"name": rr["name"], "overlap": ov})
+		}
+	}
 
 	if len(hosts) > 0 {
 		up := make(map[string]any, len(params)+1)
@@ -224,8 +266,10 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"metrics": metrics,
-		"scores":  scores,
+		"metrics":          metrics,
+		"scores":           scores,
+		"seed":             seed,
+		"related_software": related,
 		"details": map[string]any{
 			"hosts":     nonNil(detailHosts),
 			"users":     nonNil(detailUsers),

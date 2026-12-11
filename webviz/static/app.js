@@ -1870,6 +1870,7 @@ function calculateBlastRadius(type, id, label) {
             updateBlastMetrics(data);
             renderBlastDiagram(data);
             updateBlastDetails(data);
+            updateBlastSeedContext(data);
             showStatus(`Blast radius calculated for ${id}`);
         })
         .catch(err => {
@@ -2865,6 +2866,105 @@ function updateBlastMetrics(data) {
     setMetric('metric-lateral-movement', metrics.lateral_movement || 0, totals.hosts, '2nd-degree hosts');
     // Platform diversity caps at 3 conceptually (windows/darwin/linux).
     setMetric('metric-platform-diversity', metrics.platform_diversity || 0, 3, 'OS platforms');
+}
+
+// ---- Blast seed risk context + co-install spread + CSV export ----
+// The metrics answer "how far does it reach"; this answers "what is the
+// seed itself" (extension band, built-in/superuser flags, vendor, seen
+// window) and "what else lives on those machines" (co-install overlap).
+const _BLAST_BAND_CLASS = { critical: 'high', high: 'high', medium: 'medium', low: 'low' };
+
+function updateBlastSeedContext(data) {
+    const ctx = document.getElementById('blast-seed-context');
+    const title = document.getElementById('blast-seed-title');
+    const expBtn = document.getElementById('blast-export-csv-btn');
+    if (!ctx || !title) return;
+    const seed = data.seed || {};
+    const chips = [];
+    // Raw inner HTML; the append loop below adds the chip wrapper once.
+    const chip = (html) => chips.push(html);
+
+    title.textContent = seed.display_name || blastSeedLabel || seed.id || '—';
+
+    if (seed.risk_band) {
+        const cls = _BLAST_BAND_CLASS[String(seed.risk_band).toLowerCase()] || 'low';
+        const score = seed.risk_score != null ? ` · ${Math.round(Number(seed.risk_score))}/100` : '';
+        chip(`<span class="badge badge-${cls}">extension ${escapeHtml(String(seed.risk_band).toUpperCase())}</span>${escapeHtml(score)}`);
+    }
+    if (seed.builtin) chip('<span class="badge badge-medium">built-in</span>');
+    if (seed.superuser) chip('<span class="badge badge-high">superuser</span>');
+    if (seed.vendor) chip(`vendor ${escapeHtml(String(seed.vendor))}`);
+    const first = _fmtSeen(seed.first_seen);
+    const last = _fmtSeen(seed.last_seen);
+    if (first || last) chip(`seen ${escapeHtml(first || '—')} → ${escapeHtml(last || '—')}`);
+
+    const related = data.related_software || [];
+    if (related.length) {
+        chip(`co-installed: ${related.slice(0, 3).map(r =>
+            `${escapeHtml(String(r.name))} (${Number(r.overlap) || 0})`).join(', ')}${related.length > 3 ? `, +${related.length - 3} more` : ''}`);
+    }
+
+    ctx.textContent = '';
+    if (chips.length) {
+        ctx.hidden = false;
+        chips.forEach((c) => {
+            const el = document.createElement('span');
+            el.className = 'blast-seed-chip';
+            el.innerHTML = c;
+            ctx.appendChild(el);
+        });
+    } else {
+        ctx.hidden = true;
+    }
+    if (expBtn) expBtn.disabled = false;
+}
+
+// Sectioned CSV: the payload mixes lists and scalars, so rows are
+// (section, name, value) triples — machine-readable and Excel-friendly.
+function exportBlastCsv() {
+    const data = _blastLastData;
+    if (!data || !data.metrics) {
+        showStatus('Nothing to export — calculate a blast radius first.', true);
+        return;
+    }
+    const seed = data.seed || {};
+    const rows = [['section', 'name', 'value']];
+    const push = (section, name, value) => rows.push([section, name, value]);
+    push('seed', 'type', seed.type || '');
+    push('seed', 'id', seed.id || '');
+    push('seed', 'display_name', seed.display_name || blastSeedLabel || '');
+    if (seed.risk_band) push('seed', 'risk_band', seed.risk_band);
+    if (seed.risk_score != null) push('seed', 'risk_score', seed.risk_score);
+    if (seed.builtin) push('seed', 'builtin', 'true');
+    if (seed.superuser) push('seed', 'superuser', 'true');
+    if (seed.vendor) push('seed', 'vendor', seed.vendor);
+    if (seed.first_seen) push('seed', 'first_seen', seed.first_seen);
+    if (seed.last_seen) push('seed', 'last_seen', seed.last_seen);
+    Object.entries(data.metrics || {}).forEach(([k, v]) => {
+        if (v == null || typeof v === 'object') return;
+        push('metric', k, v);
+    });
+    Object.entries(data.scores || {}).forEach(([k, v]) => push('score', k, v));
+    const details = data.details || {};
+    (details.hosts || []).forEach((h) => push('detail', 'host', h));
+    (details.users || []).forEach((u) => push('detail', 'user', u));
+    (details.platforms || []).forEach((p) => push('detail', 'platform', p));
+    (details.teams || []).forEach((t) => push('detail', 'team', t));
+    (data.related_software || []).forEach((r) => push('related_software', r.name, r.overlap));
+
+    const csv = rows.map((r) => r.map(_csvCell).join(',')).join('\r\n');
+    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const today = new Date().toISOString().slice(0, 10);
+    const safeSeed = String(seed.id || 'entity').replace(/[^a-z0-9._-]+/gi, '_').slice(0, 60);
+    a.href = url;
+    a.download = `fleet-hound-blast-${safeSeed}-${today}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showStatus(`Exported blast radius for ${seed.id || 'entity'} (${rows.length - 1} rows)`);
 }
 
 // ========================================
@@ -6259,6 +6359,8 @@ document.addEventListener('DOMContentLoaded', function () {
     if (newFilter) newFilter.addEventListener('change', () => {
         if (typeof loadShadowITDetections === 'function') loadShadowITDetections();
     });
+    const blastExport = document.getElementById('blast-export-csv-btn');
+    if (blastExport) blastExport.addEventListener('click', exportBlastCsv);
 
     const searchInput = document.getElementById('search-input');
     if (searchInput) {
