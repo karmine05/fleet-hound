@@ -706,6 +706,11 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     // repaints circles when it resolves after a paint.
     ensureShadowFlags();
 
+    // Taxonomy-hub legend entries (Category/Vendor), shown only while the
+    // current graph carries them.
+    const _hubTypes = new Set((data.nodes || []).map((n) => n.type));
+    _ensureHubLegend(_hubTypes.has('category'), _hubTypes.has('vendor'));
+
     // Graph loads at boot while its view is still hidden, so the
     // container measures 0×0 and every node gets pinned to the
     // top-left corner of an invisible canvas. Remember the payload
@@ -851,6 +856,8 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     const typeHost = cssVar('--type-host');
     const typeUser = cssVar('--type-user');
     const typeSoftware = cssVar('--type-software');
+    const typeCategory = cssVar('--type-category');
+    const typeVendor = cssVar('--type-vendor');
     const textTertiary = cssVar('--text-tertiary');
     const bgPrimary = cssVar('--bg-primary');
 
@@ -938,6 +945,8 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
             }
             if (d.type === 'host') return typeHost;
             if (d.type === 'user') return typeUser;
+            if (d.type === 'category') return typeCategory;
+            if (d.type === 'vendor') return typeVendor;
             return typeSoftware;
         })
         .attr("fill-opacity", 0.92)
@@ -1143,7 +1152,8 @@ function showGraphSelection(d) {
     const card = document.getElementById('graph-selection');
     if (!card) return;
     const name = d.display_name || d.name || d.id;
-    const typeLabel = d.type === 'host' ? 'Host' : d.type === 'user' ? 'Identity' : 'Software';
+    const typeLabel = d.type === 'host' ? 'Host' : d.type === 'user' ? 'Identity'
+        : d.type === 'category' ? 'Category' : d.type === 'vendor' ? 'Vendor' : 'Software';
     document.getElementById('graph-selection-name').textContent = name;
     document.getElementById('graph-selection-type').textContent = typeLabel;
     document.getElementById('graph-selection-details').textContent = d.details || d.description || '—';
@@ -7653,6 +7663,30 @@ function _ensureFlagLegend() {
     label.textContent = 'Shadow-flagged (ring = risk)';
     item.append(dot, label);
     legend.appendChild(item);
+}
+
+// Legend entries for the taxonomy hubs (Category/Vendor), shown only while
+// the current graph actually contains them.
+function _ensureHubLegend(hasCategory, hasVendor) {
+    const legend = document.querySelector('.graph-legend');
+    if (!legend) return;
+    const ensure = (cls, colorVar, label, show) => {
+        let item = legend.querySelector('.' + cls);
+        if (!item) {
+            item = document.createElement('span');
+            item.className = 'legend-item ' + cls;
+            const dot = document.createElement('i');
+            dot.className = 'legend-dot';
+            dot.style.background = 'var(' + colorVar + ')';
+            const text = document.createElement('span');
+            text.textContent = label;
+            item.append(dot, text);
+            legend.appendChild(item);
+        }
+        item.hidden = !show;
+    };
+    ensure('legend-hub-category', '--type-category', 'Category hub', hasCategory);
+    ensure('legend-hub-vendor', '--type-vendor', 'Vendor hub', hasVendor);
 }
 
 // C4's per-host and per-software piece: the install-channel mix (distinct

@@ -611,6 +611,65 @@ func (h *handlers) softwarePeers(w http.ResponseWriter, r *http.Request, name an
 	nodes := []any{seedObj}
 	links := []any{}
 	seen := map[string]bool{seedID: true}
+
+	// The seed's taxonomy hubs — the Category/Vendor nodes it belongs to —
+	// become the connective tissue of the ego network: seed -> hub -> peer.
+	// The grouping nodes used to be dropped and every peer hung off the seed
+	// with a neutral link, so the graph drew a star instead of the shared-
+	// taxonomy structure it is really made of. Hubs are serialized inline
+	// (serializeGraphNode only knows Host/User/Software, and widening it would
+	// change every consumer's output).
+	hubQuery := "MATCH (s:Software {name: $name})-[:PUBLISHED_BY]->(v:Vendor) RETURN v.slug AS slug"
+	if peersBy == "category" {
+		hubQuery = "MATCH (s:Software {name: $name})-[:IN_CATEGORY]->(c:Category) " +
+			"RETURN c.slug AS slug, c.name AS name, c.bucket AS bucket, c.parent AS parent"
+	}
+	hubRows, err := db.Run(ctx, hubQuery, map[string]any{"name": name})
+	if err != nil {
+		h.log().Error("correlate peers hub query failed", "err", err)
+		httpx.Error(w, http.StatusInternalServerError, "Correlate query failed")
+		return
+	}
+	hubIDBySlug := map[string]string{}
+	for _, hr := range hubRows {
+		slugRaw, _ := hr.Get("slug")
+		slug := graphdb.AsString(slugRaw)
+		if slug == "" {
+			continue
+		}
+		hubID := peersBy + "_" + slug
+		hubIDBySlug[slug] = hubID
+		if seen[hubID] {
+			continue
+		}
+		seen[hubID] = true
+		nameRaw, _ := hr.Get("name")
+		hubName := graphdb.AsString(nameRaw)
+		if hubName == "" {
+			hubName = slug
+		}
+		hubNode := map[string]any{
+			"id":      hubID,
+			"name":    hubName,
+			"type":    peersBy,
+			"details": hubName + " · " + peersBy + " hub",
+		}
+		if peersBy == "category" {
+			if bRaw, ok := hr.Get("bucket"); ok {
+				if b := graphdb.AsString(bRaw); b != "" {
+					hubNode["bucket"] = b
+				}
+			}
+			if pRaw, ok := hr.Get("parent"); ok {
+				if p := graphdb.AsString(pRaw); p != "" {
+					hubNode["parent"] = p
+				}
+			}
+		}
+		nodes = append(nodes, hubNode)
+		links = append(links, map[string]any{"source": seedID, "target": hubID, "type": peersBy})
+	}
+
 	for _, row := range rows {
 		raw, _ := row.Get("peer")
 		obj := serializeGraphNode(raw)
@@ -623,12 +682,45 @@ func (h *handlers) softwarePeers(w http.ResponseWriter, r *http.Request, name an
 		}
 		seen[id] = true
 		nodes = append(nodes, obj)
-		shared, _ := row.Get("shared")
-		links = append(links, map[string]any{
-			"source": seedID, "target": id, "type": peersBy, "shared": shared,
-		})
+		sharedRaw, _ := row.Get("shared")
+		// Peer -> each hub it shares with the seed. If a shared slug somehow
+		// has no hub node, fall back to a seed link so the peer never floats.
+		linked := false
+		for _, slug := range peersSharedSlugs(sharedRaw) {
+			if hubID, ok := hubIDBySlug[slug]; ok {
+				links = append(links, map[string]any{
+					"source": hubID, "target": id, "type": peersBy, "shared": []any{slug},
+				})
+				linked = true
+			}
+		}
+		if !linked {
+			links = append(links, map[string]any{
+				"source": seedID, "target": id, "type": peersBy, "shared": sharedRaw,
+			})
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "truncated": truncated})
+}
+
+// peersSharedSlugs normalizes a peers query's collect(DISTINCT slug) value
+// (driver []any, or a bare string on very old rows) into a string slice.
+func peersSharedSlugs(v any) []string {
+	switch t := v.(type) {
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, it := range t {
+			if s, ok := it.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if t != "" {
+			return []string{t}
+		}
+	}
+	return nil
 }
 
 // hostTeamPeers answers "same team" for a host seed: every other Host

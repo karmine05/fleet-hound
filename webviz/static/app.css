@@ -164,6 +164,8 @@
     --type-host: #8b9cff;
     --type-user: #6ee7d8;
     --type-software: #9aa3b8;
+    --type-category: #e3b341;
+    --type-vendor: #c77dff;
     --signal: #5eead4;
 
     /* Cluster hulls, one per Fleet team. Hues avoid the node type
@@ -201,6 +203,8 @@
     --type-host: #4753cc;
     --type-user: #0f7f74;
     --type-software: #5b6478;
+    --type-category: #9a6b12;
+    --type-vendor: #8a3fc0;
     --signal: #0f8a7d;
     --team-1: #7a45d6;
     --team-2: #be3d7c;
