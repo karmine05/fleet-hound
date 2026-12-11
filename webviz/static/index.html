@@ -653,6 +653,17 @@
                     </select>
                 </div>
 
+                <div class="control-group">
+                    <label>First Seen</label>
+                    <select id="shadow-new-filter" title="Keep only software whose earliest install edge first_seen is inside the window">
+                        <option value="all">Any Time</option>
+                        <option value="1">Last 24 Hours</option>
+                        <option value="7">Last 7 Days</option>
+                        <option value="30">Last 30 Days</option>
+                        <option value="90">Last 90 Days</option>
+                    </select>
+                </div>
+
                 <button class="btn btn-secondary btn-block" data-bind-click="b27">Refresh Scan</button>
             </div>
 

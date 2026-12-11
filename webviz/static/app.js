@@ -3337,6 +3337,7 @@ function exportShadowDetectionsCsv() {
     const headers = [
         'software_name', 'display_name', 'software_type', 'risk_level', 'category',
         'detection_type', 'host_count', 'user_count', 'version',
+        'first_seen', 'last_seen', 'channels', 'vendor',
         'recommendation', 'affected_hosts', 'affected_users', 'platforms',
     ];
     const lines = [headers.join(',')];
@@ -3351,6 +3352,10 @@ function exportShadowDetectionsCsv() {
             _csvCell(d.host_count),
             _csvCell((d.affected_users || []).length),
             _csvCell(d.version),
+            _csvCell(d.first_seen),
+            _csvCell(d.last_seen),
+            _csvCell((d.channels || []).join(';')),
+            _csvCell(d.vendor),
             _csvCell(d.recommendation),
             _csvCell(d.affected_hosts),
             _csvCell(d.affected_users),
@@ -3397,6 +3402,7 @@ async function loadShadowITDetections() {
     const softwareTypeFilter = document.getElementById('shadow-software-type-filter').value;
     const hostCountFilter = document.getElementById('shadow-host-count-filter').value;
     const userCountFilter = document.getElementById('shadow-user-count-filter').value;
+    const newWithinFilter = document.getElementById('shadow-new-filter').value;
 
     const shadowWidget = document.querySelector('.label-widget[data-view="shadow"]');
     const labelScope = readLabelFilter(shadowWidget);
@@ -3406,6 +3412,9 @@ async function loadShadowITDetections() {
         detection_type: detectionTypeFilter, software_type: softwareTypeFilter,
         host_count: hostCountFilter, user_count: userCountFilter
     });
+    if (newWithinFilter && newWithinFilter !== 'all') {
+        params.set('new_within_days', newWithinFilter);
+    }
     if (labelScope.labels) {
         params.set('labels', labelScope.labels);
         params.set('label_op', labelScope.label_op);
@@ -3538,6 +3547,29 @@ async function authorizeSoftware(softwareName, displayName) {
     }
 }
 
+// Compact date for the graph's ISO seen timestamps
+// ("2026-11-27T16:01:11.696301+00:00" → "2026-11-27").
+function _fmtSeen(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toISOString().slice(0, 10);
+}
+
+// Muted sub-line under a detection name: first/last seen dates and the
+// observation channels. '' when the detection carries no time dimension
+// (e.g. built-in accounts).
+function _shadowSeenLine(detection) {
+    const first = _fmtSeen(detection.first_seen);
+    if (!first) return '';
+    const last = _fmtSeen(detection.last_seen);
+    const parts = [`first ${first}`];
+    if (last && last !== first) parts.push(`last ${last}`);
+    const channels = (detection.channels || []).join(', ');
+    if (channels) parts.push(channels);
+    return `<div class="shadow-seen-line">${escapeHtml(parts.join(' · '))}</div>`;
+}
+
 function renderShadowITTable(detections) {
     const tbody = document.getElementById('shadow-detections-tbody');
 
@@ -3559,7 +3591,7 @@ function renderShadowITTable(detections) {
         row.onclick = () => showDetectionDetails(detection);
         const riskClass = ['high','medium','low'].includes(detection.risk_level) ? detection.risk_level : 'low';
         row.innerHTML = `
-            <td><strong>${escapeHtml(softwareTitle(detection))}</strong></td>
+            <td><strong>${escapeHtml(softwareTitle(detection))}</strong>${_shadowSeenLine(detection)}</td>
             <td class="text-sm" style="color: var(--text-secondary);">${escapeHtml(detection.software_type || 'Unknown')}</td>
             <td><span class="badge badge-${riskClass}">${escapeHtml((detection.risk_level || '').toUpperCase())}</span></td>
             <td><span class="detection-category">${escapeHtml(detection.category || '')}</span></td>
@@ -3647,6 +3679,23 @@ function showDetectionDetails(detection) {
             <div class="detail-label">Version</div>
             <div class="detail-value">${escapeHtml(detection.version)}</div>
         </div>
+        ${(detection.first_seen || detection.channels || detection.vendor) ? `
+        <div class="detail-row">
+            <div class="detail-label">First / Last Seen</div>
+            <div class="detail-value">${escapeHtml((_fmtSeen(detection.first_seen) || '—') + ' → ' + (_fmtSeen(detection.last_seen) || '—'))}</div>
+        </div>` : ''}
+        ${(detection.channels && detection.channels.length) ? `
+        <div class="detail-row">
+            <div class="detail-label">Channels</div>
+            <div class="detail-value" style="display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1);">
+                ${detection.channels.map(c => `<span class="tag">${escapeHtml(c)}</span>`).join('')}
+            </div>
+        </div>` : ''}
+        ${detection.vendor ? `
+        <div class="detail-row">
+            <div class="detail-label">Vendor</div>
+            <div class="detail-value">${escapeHtml(detection.vendor)}</div>
+        </div>` : ''}
         <div class="detail-row">
             <div class="detail-label">Affected Hosts (${Number(detection.host_count) || 0})</div>
             <div class="detail-value scroll-y">${hostsHtml}</div>
@@ -6204,6 +6253,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const exportBtn = document.getElementById('shadow-export-csv-btn');
     if (exportBtn) exportBtn.addEventListener('click', exportShadowDetectionsCsv);
+    // The new-window filter reloads server-side on change (the count is a
+    // query, not a client filter), unlike the per-column table inputs.
+    const newFilter = document.getElementById('shadow-new-filter');
+    if (newFilter) newFilter.addEventListener('change', () => {
+        if (typeof loadShadowITDetections === 'function') loadShadowITDetections();
+    });
 
     const searchInput = document.getElementById('search-input');
     if (searchInput) {

@@ -340,6 +340,50 @@ func detectSoftwareType(name string, sources []string) string {
 
 // countFilterRejects is the python host_count / user_count filter: "1", "2"
 // or "3+" against n; any other non-"all" value never rejects.
+// seenCutoffFor turns the new_within_days query param into a cutoff
+// timestamp; zero (or negative) disables the window.
+func seenCutoffFor(r *http.Request) time.Time {
+	days := httpx.ArgInt(r, "new_within_days", 0)
+	if days <= 0 {
+		return time.Time{}
+	}
+	return time.Now().AddDate(0, 0, -days)
+}
+
+// parseSeenISO parses the Python-style ISO timestamps the graph stores for
+// first_seen/last_seen (e.g. "2026-12-11T14:36:32.302998+00:00").
+func parseSeenISO(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// recentFirstSeen reports whether a detection's earliest first_seen falls
+// inside the new-window cutoff. Unknown or unparseable age is not "new".
+func recentFirstSeen(v any, cutoff time.Time) bool {
+	t, ok := parseSeenISO(graphdb.AsString(v))
+	return ok && t.After(cutoff)
+}
+
+// channelList is the deduplicated, sorted set of observation channels (the
+// INSTALLED_ON edge sources that reported the install).
+func channelList(v any) []string {
+	out := []string{}
+	for _, s := range stringsOf(v) {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func countFilterRejects(filter string, n int64) bool {
 	switch filter {
 	case "1":
@@ -401,6 +445,9 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 	hostCountFilter := httpx.Arg(r, "host_count", "all")
 	userCountFilter := httpx.Arg(r, "user_count", "all")
 	softwareTypeFilter := httpx.Arg(r, "software_type", "all")
+	// new_within_days=N keeps only detections whose earliest install edge
+	// first_seen is newer than now-N days (the "what just appeared" lens).
+	seenCutoff := seenCutoffFor(r)
 
 	labelClause, labelParams, err := hostfilter.ApplyLabelFilter(r.URL.Query(), "h")
 	if err != nil {
@@ -477,7 +524,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 	// ===== DETECTION 1: Outlier Software (installed on very few hosts) =====
 	if detectionTypeFilter == "all" || detectionTypeFilter == "outlier" {
 		outlierQuery := fmt.Sprintf(`
-                MATCH (s:Software)-[:INSTALLED_ON]->(h:Host)
+                MATCH (s:Software)-[io:INSTALLED_ON]->(h:Host)
                 WHERE 1=1 %s
                 OPTIONAL MATCH (s)-[:IN_CATEGORY]->(cat:Category)
                 WITH s.name AS software_name,
@@ -487,13 +534,18 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
                      s.sources AS db_sources,
                      s.risk_band AS ext_band, s.risk_score AS ext_score,
                      coalesce(s.is_builtin, false) AS ext_builtin,
+                     s.vendor AS vendor,
+                     min(io.first_seen) AS first_seen,
+                     max(io.last_seen) AS last_seen,
+                     collect(DISTINCT io.source) AS channels,
                      collect(DISTINCT cat.bucket) AS buckets,
                      COUNT(DISTINCT h) AS host_count,
                      COLLECT(DISTINCT h.hostname) AS hosts,
                      COLLECT(DISTINCT h.platform) AS platforms
                 WHERE host_count <= $outlier_threshold
                 RETURN software_name, display_name, version, host_count, hosts, platforms,
-                       db_category, db_desc, db_sources, ext_band, ext_score, ext_builtin, buckets
+                       db_category, db_desc, db_sources, ext_band, ext_score, ext_builtin, buckets,
+                       vendor, first_seen, last_seen, channels
                 ORDER BY host_count ASC, display_name ASC
             `, scope)
 		filterParams["outlier_threshold"] = outlierThreshold
@@ -551,6 +603,9 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			if softwareTypeFilter != "all" && softwareType != softwareTypeFilter {
 				continue
 			}
+			if !seenCutoff.IsZero() && !recentFirstSeen(rec["first_seen"], seenCutoff) {
+				continue
+			}
 			if riskFilter == "all" || riskFilter == riskLevel {
 				detections = append(detections, map[string]any{
 					"id":                   fmt.Sprintf("outlier_%d", counter),
@@ -567,6 +622,10 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"affected_users":       users,
 					"platforms":            listOr(rec["platforms"]),
 					"version":              or(rec["version"], "Unknown"),
+					"vendor":               or(rec["vendor"], ""),
+					"first_seen":           or(rec["first_seen"], ""),
+					"last_seen":            or(rec["last_seen"], ""),
+					"channels":             channelList(rec["channels"]),
 					"recommendation":       fmt.Sprintf("Verify if this software is authorized. Found on only %d host(s). Consider removing if unauthorized.", hostCount),
 					"details":              fmt.Sprintf("Installed on %d host(s) only - unusual for enterprise software", hostCount),
 					"risk_reason":          riskReason,
@@ -579,16 +638,20 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 	// ===== DETECTION 2: High-Risk Category Software =====
 	if detectionTypeFilter == "all" || detectionTypeFilter == "high_risk" {
 		allSoftwareQuery := fmt.Sprintf(`
-                MATCH (s:Software)-[:INSTALLED_ON]->(h:Host)
+                MATCH (s:Software)-[io:INSTALLED_ON]->(h:Host)
                 WHERE 1=1 %s
                 WITH s.name AS software_name,
                      coalesce(s.display_name, s.name) AS display_name,
                      s.last_version AS version,
                      s.category AS db_category, s.wikidata_description AS db_desc,
                      s.sources AS db_sources,
+                     s.vendor AS vendor,
+                     min(io.first_seen) AS first_seen,
+                     max(io.last_seen) AS last_seen,
+                     collect(DISTINCT io.source) AS channels,
                      COUNT(DISTINCT h) AS host_count
                 RETURN software_name, display_name, version, host_count,
-                       db_category, db_desc, db_sources
+                       db_category, db_desc, db_sources, vendor, first_seen, last_seen, channels
             `, scope)
 		// Two passes: classify from the light aggregate, then collect
 		// hosts/platforms/users only for the matches.
@@ -687,6 +750,9 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			if softwareTypeFilter != "all" && softwareType != softwareTypeFilter {
 				continue
 			}
+			if !seenCutoff.IsZero() && !recentFirstSeen(rec["first_seen"], seenCutoff) {
+				continue
+			}
 			if riskFilter == "all" || riskFilter == riskLevel {
 				det := map[string]any{
 					"id":             fmt.Sprintf("highrisk_%d", counter),
@@ -701,6 +767,10 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"affected_users": users,
 					"platforms":      platforms,
 					"version":        or(rec["version"], "Unknown"),
+					"vendor":         or(rec["vendor"], ""),
+					"first_seen":     or(rec["first_seen"], ""),
+					"last_seen":      or(rec["last_seen"], ""),
+					"channels":       channelList(rec["channels"]),
 					"recommendation": recommendationFor(m.category),
 					"details":        "High-risk category: " + m.category,
 					"risk_reason":    fmt.Sprintf("Risk is HIGH because '%s' matches the '%s' category, which is flagged for security review.", name, m.category),
@@ -725,12 +795,17 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
                      coalesce(s.display_name, s.name) AS display_name,
                      s.category AS db_category,
                      s.sources AS db_sources,
+                     s.vendor AS vendor,
+                     min(r.first_seen) AS first_seen,
+                     max(r.last_seen) AS last_seen,
+                     collect(DISTINCT r.source) AS channels,
                      COUNT(DISTINCT r.version) AS version_count,
                      COLLECT(DISTINCT r.version) AS versions,
                      COUNT(DISTINCT h) AS host_count,
                      COLLECT(DISTINCT h.hostname) AS hosts
                 WHERE version_count > 2
-                RETURN software_name, display_name, db_category, db_sources, version_count, versions, host_count, hosts
+                RETURN software_name, display_name, db_category, db_sources, version_count, versions, host_count, hosts,
+                       vendor, first_seen, last_seen, channels
                 ORDER BY version_count DESC
                 LIMIT 20
             `, scope)
@@ -771,6 +846,9 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			if softwareTypeFilter != "all" && softwareType != softwareTypeFilter {
 				continue
 			}
+			if !seenCutoff.IsZero() && !recentFirstSeen(rec["first_seen"], seenCutoff) {
+				continue
+			}
 			if riskFilter == "all" || riskFilter == riskLevel {
 				versions := stringsOf(rec["versions"])
 				shown := versions
@@ -794,6 +872,10 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"affected_users": users,
 					"platforms":      []any{},
 					"version":        fmt.Sprintf("%d versions: %s%s", versionCount, strings.Join(shown, ", "), ellipsis),
+					"vendor":         or(rec["vendor"], ""),
+					"first_seen":     or(rec["first_seen"], ""),
+					"last_seen":      or(rec["last_seen"], ""),
+					"channels":       channelList(rec["channels"]),
 					"recommendation": fmt.Sprintf("Standardize software versions across fleet. Currently running %d different versions.", versionCount),
 					"details":        fmt.Sprintf("Version sprawl detected - %d different versions installed", versionCount),
 					"risk_reason":    fmt.Sprintf("Risk is %s because there are %d distinct versions installed, indicating poor patch management.", strings.ToUpper(riskLevel), versionCount),
@@ -827,6 +909,11 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		for _, rec := range rows {
 			username := graphdb.AsString(rec["username"])
 			if username == "" {
+				continue
+			}
+			// USES edges carry no time dimension, so a built-in account
+			// cannot be proven "new" — the window filter excludes it.
+			if !seenCutoff.IsZero() {
 				continue
 			}
 			hostCount := asInt(rec["host_count"])

@@ -2371,6 +2371,16 @@ input:focus + .slider {
     text-transform: uppercase;
     letter-spacing: 0.04em;
 }
+/* Muted first/last-seen + channels sub-line under a detection name. */
+.shadow-seen-line {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 260px;
+}
 
 /* ========================================
    MODALS (unified)
