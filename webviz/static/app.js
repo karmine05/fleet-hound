@@ -7144,6 +7144,54 @@ async function findPinnedRelationships() {
     }
 }
 
+// "Expand all" (B2): the direct neighbourhood of every pinned node, drawn
+// as one merged graph. Each pin contributes its depth-1 ego network from
+// /api/correlate (B1 scope rides along); nodes dedupe by id, links by
+// source|target|type, so overlapping neighbourhoods collapse instead of
+// doubling edges. Pins beyond _REL_MAX_IDS are skipped, like Find
+// relationships.
+async function _expandAllPinned() {
+    const pins = _getPins();
+    if (!pins.length) {
+        HOUND.toast('Pin at least one node, then expand it', { duration: 2600 });
+        return;
+    }
+    const btn = document.getElementById('graph-expand-pins');
+    if (btn) { btn.disabled = true; btn.textContent = 'Expanding…'; }
+    try {
+        const caps = pins.slice(0, _REL_MAX_IDS);
+        const results = await Promise.all(caps.map((p) =>
+            _fetchJSONOrThrow(`/api/correlate?id=${encodeURIComponent(p.id)}&depth=1${_scopeQuerySuffix()}`)
+                .catch(() => null)));
+        const nodeMap = new Map();
+        const linkKeys = new Set();
+        const links = [];
+        let expanded = 0;
+        results.forEach((data) => {
+            if (!data || data.error || !(data.nodes || []).length) return;
+            expanded++;
+            (data.nodes || []).forEach((n) => { if (!nodeMap.has(n.id)) nodeMap.set(n.id, n); });
+            (data.links || []).forEach((l) => {
+                const key = `${l.source}|${l.target}|${l.type}`;
+                if (linkKeys.has(key)) return;
+                linkKeys.add(key);
+                links.push(l);
+            });
+        });
+        if (!expanded) {
+            showStatus('No neighbourhood found for the pinned nodes', true);
+            return;
+        }
+        _pushGraphTrail(`Pinned ×${caps.length}`);
+        const merged = { nodes: Array.from(nodeMap.values()), links };
+        currentData = merged;
+        renderGraph(merged);
+        showStatus(`${merged.nodes.length} nodes around ${expanded} pinned node(s)`);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Expand all'; }
+    }
+}
+
 function _relChip(text, cls) {
     const el = document.createElement('span');
     el.className = 'relationship-chip' + (cls ? ' ' + cls : '');
@@ -7299,6 +7347,8 @@ function _viewRelationshipUnion() {
 function _initRelationshipUI() {
     const findBtn = document.getElementById('graph-find-rels');
     if (findBtn) findBtn.addEventListener('click', findPinnedRelationships);
+    const expandBtn = document.getElementById('graph-expand-pins');
+    if (expandBtn) expandBtn.addEventListener('click', _expandAllPinned);
     const close = document.getElementById('relationship-close');
     if (close) close.addEventListener('click', closeRelationshipModal);
     const close2 = document.getElementById('relationship-close-2');
