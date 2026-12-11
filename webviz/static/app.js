@@ -597,6 +597,14 @@ function _buildGraphScopeParams() {
     return params;
 }
 
+// _scopeQuerySuffix appends the shared scope (team/platform/labels/…) to a
+// URL that already has a query string — used by the /api/correlate calls so
+// ego networks respect B1 scope. Empty when no scope is active.
+function _scopeQuerySuffix() {
+    const qs = _buildGraphScopeParams().toString();
+    return qs ? `&${qs}` : '';
+}
+
 function loadGraph() {
     showStatus('Loading data...');
 
@@ -4367,7 +4375,7 @@ function _addPulseRing(d) {
 async function _fetchCorrelation(d, token) {
     if (!d || !d.id) return;
     try {
-        const r = await fetch(`/api/correlate?id=${encodeURIComponent(d.id)}&depth=2`);
+        const r = await fetch(`/api/correlate?id=${encodeURIComponent(d.id)}&depth=2${_scopeQuerySuffix()}`);
         if (!r.ok) return;
         if (token !== _correlationFetchToken) return; // stale hover
         const data = await r.json();
@@ -5149,7 +5157,7 @@ function _applyChangesFilter() {
 
 async function _jumpToCorrelation(typedId) {
     try {
-        const r = await fetch(`/api/correlate?id=${encodeURIComponent(typedId)}&depth=1`);
+        const r = await fetch(`/api/correlate?id=${encodeURIComponent(typedId)}&depth=1${_scopeQuerySuffix()}`);
         if (!r.ok) return;
         const data = await r.json();
         if (!data.nodes || !data.nodes.length) return;
@@ -7390,7 +7398,7 @@ function pivotGraph(node, preset) {
     showStatus(`Exploring ${preset.label.toLowerCase()} of ${name}...`);
     const url = preset.peers
         ? `/api/correlate?id=${encodeURIComponent(node.id)}&peers=${encodeURIComponent(preset.peers)}`
-        : `/api/correlate?id=${encodeURIComponent(node.id)}&depth=${preset.depth || 2}&types=${encodeURIComponent(preset.types)}`;
+        : `/api/correlate?id=${encodeURIComponent(node.id)}&depth=${preset.depth || 2}&types=${encodeURIComponent(preset.types)}${_scopeQuerySuffix()}`;
     _fetchJSONOrThrow(url).then((data) => {
         if (data.error) throw new Error(data.message || data.error);
         const nodes = data.nodes || [];

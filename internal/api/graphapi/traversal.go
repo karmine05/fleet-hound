@@ -15,6 +15,7 @@ import (
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j/dbtype"
 
 	"github.com/karmine05/fleet-hound/internal/graphdb"
+	"github.com/karmine05/fleet-hound/internal/hostfilter"
 	"github.com/karmine05/fleet-hound/internal/httpx"
 	"github.com/karmine05/fleet-hound/internal/snapshot"
 )
@@ -333,6 +334,10 @@ func (h *handlers) correlate(w http.ResponseWriter, r *http.Request) {
 
 	recs, truncated, found, err := h.correlateExpand(r, kind, name, depth)
 	if err != nil {
+		if hostfilter.IsValidationError(err) {
+			httpx.Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if graphdb.IsTransient(err) {
 			h.log().Warn("correlate transient", "err", err)
 			httpx.Error(w, http.StatusServiceUnavailable, "Database transient error")
@@ -706,6 +711,18 @@ func (h *handlers) hostTeamPeers(w http.ResponseWriter, r *http.Request, name an
 // LIMITed query per hop, the ego network capped at CorrelateNodeCap nodes.
 func (h *handlers) correlateExpand(r *http.Request, kind string, name any, depth int) (recs []corrRec, truncated, found bool, err error) {
 	ctx, db := r.Context(), h.d.DB
+	// B1 scope on the ego network: ?team/?platform/?labels restrict which
+	// Host nodes the walk may pass through. The seed itself is an explicit
+	// request and always stays; out-of-scope hosts simply do not expand
+	// (software/users are never host-scoped, so they always pass).
+	scopeFrag, scopeParams, err := hostfilter.ApplyHostFilters(r.URL.Query(), "b", false)
+	if err != nil {
+		return nil, false, false, err
+	}
+	bHostScope := ""
+	if scopeFrag != "" {
+		bHostScope = " AND (NOT b:Host OR " + strings.TrimPrefix(scopeFrag, " AND ") + ")"
+	}
 	seedRecs, err := db.Run(ctx, fmt.Sprintf("MATCH (n:%s {%s: $name}) RETURN n, id(n) AS nid LIMIT 1", kindLabel[kind], kindKey[kind]),
 		map[string]any{"name": name})
 	if err != nil || len(seedRecs) == 0 {
@@ -724,9 +741,9 @@ func (h *handlers) correlateExpand(r *http.Request, kind string, name any, depth
 			break
 		}
 		rows, err := db.Run(ctx, "MATCH (a)-[r:USES|INSTALLED_ON]-(b) "+
-			"WHERE id(a) IN $frontier AND NOT id(b) IN $seen "+
-			"RETURN a, r, b, id(b) AS bid LIMIT $limit",
-			map[string]any{"frontier": frontier, "seen": seenList, "limit": int64(budget + 1)})
+			"WHERE id(a) IN $frontier AND NOT id(b) IN $seen"+bHostScope+
+			" RETURN a, r, b, id(b) AS bid LIMIT $limit",
+			corrExpandParams(frontier, seenList, budget, scopeParams))
 		if err != nil {
 			return nil, false, true, err
 		}
@@ -756,6 +773,21 @@ func (h *handlers) correlateExpand(r *http.Request, kind string, name any, depth
 		}
 	}
 	return recs, truncated, true, nil
+}
+
+// corrExpandParams builds the BFS query params for one correlateExpand
+// round: the walk state plus the (immutable) host-scope params from
+// ApplyHostFilters.
+func corrExpandParams(frontier, seen []any, budget int, scopeParams map[string]any) map[string]any {
+	params := map[string]any{
+		"frontier": frontier,
+		"seen":     seen,
+		"limit":    int64(budget + 1),
+	}
+	for k, v := range scopeParams {
+		params[k] = v
+	}
+	return params
 }
 
 // snapshots replaces list_snapshots_route (/api/snapshots).
