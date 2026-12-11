@@ -7634,6 +7634,20 @@ function _deleteSavedView(name) {
     HOUND.toast('Deleted view "' + name + '"', { duration: 1800 });
 }
 
+// _copyViewLink copies a #view=<name> deep link so a shared view can be
+// sent to another operator: opening it fetches the server list and loads
+// the named view (scope, layout, colours, pins) exactly.
+function _copyViewLink(name) {
+    const url = location.origin + location.pathname + '#view=' + encodeURIComponent(name);
+    const done = () => HOUND.toast('Share link copied', { type: 'success', duration: 1800 });
+    const fail = () => HOUND.toast('Copy failed — clipboard blocked', { type: 'error', duration: 2400 });
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done, fail);
+    } else {
+        fail();
+    }
+}
+
 function _viewMeta(v) {
     const bits = [];
     bits.push(v.scope ? (v.scope.length > 48 ? v.scope.slice(0, 48) + '…' : v.scope) : 'no scope');
@@ -7723,7 +7737,18 @@ function renderSavedViewsList() {
         x.setAttribute('aria-label', 'Delete view ' + v.name);
         x.textContent = '×';
         x.addEventListener('click', (e) => { e.stopPropagation(); _deleteSavedView(v.name); });
-        row.append(load, x);
+        if (shared) {
+            const link = document.createElement('button');
+            link.type = 'button';
+            link.className = 'view-row-link';
+            link.textContent = '⧉';
+            link.title = 'Copy share link';
+            link.setAttribute('aria-label', 'Copy share link for view ' + v.name);
+            link.addEventListener('click', (e) => { e.stopPropagation(); _copyViewLink(v.name); });
+            row.append(load, link, x);
+        } else {
+            row.append(load, x);
+        }
         list.appendChild(row);
     });
 }
@@ -7765,7 +7790,19 @@ function _initGraphViewsUI() {
         if (e.key === 'Enter') { e.preventDefault(); _saveCurrentView(nameInput.value); }
     });
     renderSavedViewsList();
-    _refreshServerViews();
+    const serverViewsReady = _refreshServerViews();
+    // #view=<name> deep link: the other half of sharing — once the server
+    // list arrives, load the named view (scope, layout, colours, pins).
+    const viewMatch = location.hash.match(/^#view=(.+)$/);
+    if (viewMatch) {
+        let viewName;
+        try { viewName = decodeURIComponent(viewMatch[1]); } catch (e) { viewName = viewMatch[1]; }
+        serverViewsReady.then(() => {
+            const v = (_serverViews || []).find((x) => x && x.name === viewName);
+            if (v) _loadSavedView(v);
+            else HOUND.toast('View "' + viewName + '" not found on this server', { type: 'error', duration: 3000 });
+        });
+    }
     // Outside click + Escape close (same pattern as the labels popover).
     document.addEventListener('click', (e) => {
         if (pop.hidden) return;
