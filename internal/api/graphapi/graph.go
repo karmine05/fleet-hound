@@ -447,15 +447,25 @@ func (h *handlers) softwareHosts(w http.ResponseWriter, r *http.Request) error {
 
 	links := []map[string]any{}
 	swLinks, err := db.Query(ctx, `
-            MATCH (s:Software {name: $name})-[:INSTALLED_ON]->(h:Host)
-            RETURN DISTINCT h.fleet_host_id AS fleet_host_id
+            MATCH (s:Software {name: $name})-[io:INSTALLED_ON]->(h:Host)
+            RETURN DISTINCT io.source AS source, h.fleet_host_id AS fleet_host_id
         `, p)
 	if err != nil {
 		return err
 	}
+	// C4's per-software piece: hosts carrying the title per install-channel
+	// (a host reached through two sources counts in both, same semantics as
+	// the per-host mix on /api/host/<name>/software).
+	channelSets := map[string]map[string]struct{}{}
 	seen := map[[2]string]struct{}{}
 	for _, rec := range swLinks {
 		target := "host_" + pyFmt(rec["fleet_host_id"])
+		if src, ok := rec["source"].(string); ok && src != "" {
+			if channelSets[src] == nil {
+				channelSets[src] = map[string]struct{}{}
+			}
+			channelSets[src][target] = struct{}{}
+		}
 		key := [2]string{softwareID, target}
 		if _, dup := seen[key]; dup {
 			continue
@@ -465,6 +475,17 @@ func (h *handlers) softwareHosts(w http.ResponseWriter, r *http.Request) error {
 			links = append(links, map[string]any{"source": softwareID, "target": target, "type": "installed"})
 		}
 	}
+	channels := make([]map[string]any, 0, len(channelSets))
+	for src, hosts := range channelSets {
+		channels = append(channels, map[string]any{"source": src, "count": len(hosts)})
+	}
+	sort.Slice(channels, func(i, j int) bool {
+		ci, cj := channels[i]["count"].(int), channels[j]["count"].(int)
+		if ci != cj {
+			return ci > cj
+		}
+		return pyFmt(channels[i]["source"]) < pyFmt(channels[j]["source"])
+	})
 
 	uhLinks, err := db.Query(ctx, `
             MATCH (s:Software {name: $name})-[:INSTALLED_ON]->(h:Host)<-[:USES]-(u:User)
@@ -489,7 +510,7 @@ func (h *handlers) softwareHosts(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	h.log().Info("Software graph", "software", name, "nodes", len(nodes), "links", len(links))
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "links": links, "channels": channels})
 	return nil
 }
 

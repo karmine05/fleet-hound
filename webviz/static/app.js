@@ -695,8 +695,9 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     const width = container.node().clientWidth;
     const height = container.node().clientHeight;
 
-    // The channels card belongs to the host-expand flow only; every other
-    // render path clears it (the host branch re-shows it after renderGraph).
+    // The channels card belongs to the host/software-expand flows only;
+    // every other render path clears it (those branches re-show it after
+    // renderGraph).
     const channelsCard = document.getElementById('graph-channels-card');
     if (channelsCard) channelsCard.hidden = true;
 
@@ -1320,6 +1321,7 @@ function expandNodeConnections(clickedNode) {
                 _pushGraphTrail(softwareLabel + ' hosts');
                 currentData = softwareData;
                 renderGraph(softwareData);
+                _renderChannelsCard(softwareData.channels, softwareLabel);
                 setTimeout(() => {
                     d3.selectAll('.node').classed('highlight-node', d => d.id === clickedNode.id);
                 }, 100);
@@ -7653,9 +7655,10 @@ function _ensureFlagLegend() {
     legend.appendChild(item);
 }
 
-// C4's per-host piece: the install-channel mix of the expanded host
-// (distinct software per INSTALLED_ON edge source), shown in a HUD card.
-function _renderChannelsCard(channels, hostName) {
+// C4's per-host and per-software piece: the install-channel mix (distinct
+// hosts/software per INSTALLED_ON edge source), shown in a HUD card after
+// a host or software node expands.
+function _renderChannelsCard(channels, label) {
     const card = document.getElementById('graph-channels-card');
     const title = document.getElementById('graph-channels-title');
     const list = document.getElementById('graph-channels-list');
@@ -7664,7 +7667,7 @@ function _renderChannelsCard(channels, hostName) {
         card.hidden = true;
         return;
     }
-    title.textContent = `${hostName || 'Host'} · channels`;
+    title.textContent = `${label || 'Host'} · channels`;
     list.textContent = '';
     channels.slice(0, 6).forEach((c) => {
         const row = document.createElement('div');
