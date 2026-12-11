@@ -1218,15 +1218,41 @@ const _ENRICH_SOURCE_LABELS = {
     homebrew_cask: 'Homebrew Cask',
 };
 
-// _renderSelectionFacts shows resolver-sourced enrichment facts (vendor,
-// license, homepage, provenance) on the selection card. Only rendered for
-// fields the node actually carries, so it stays hidden for un-enriched nodes.
-// Homepage is rendered as a link only when it parses to http/https.
+const _RISK_LABELS = { high: 'High risk', medium: 'Medium risk', low: 'Low risk' };
+
+// _nodeDegree counts a node's connections in the CURRENT payload — link
+// endpoints are node objects once the simulation has run, plain ids before.
+function _nodeDegree(d) {
+    if (!currentData || !currentData.links || !d) return 0;
+    let n = 0;
+    for (const l of currentData.links) {
+        const s = typeof l.source === 'object' ? l.source.id : l.source;
+        const t = typeof l.target === 'object' ? l.target.id : l.target;
+        if (s === d.id || t === d.id) n++;
+    }
+    return n;
+}
+
+// _renderSelectionFacts shows local context (Shadow-IT flag, team, connection
+// count) plus resolver-sourced enrichment facts (vendor, license, homepage,
+// provenance) on the selection card. Rows render only for fields the node
+// actually carries, so it stays hidden for bare nodes. Homepage is rendered as
+// a link only when it parses to http/https; the Shadow-IT value is tinted by
+// risk.
 function _renderSelectionFacts(d) {
     const el = document.getElementById('graph-selection-facts');
     if (!el) return;
     el.textContent = '';
     const rows = [];
+    // Local context first — readable from the node + current payload, no fetch.
+    if (d.type === 'software' && _shadowFlagMap) {
+        const risk = _shadowFlagMap.get(d.name);
+        if (risk) rows.push(['Shadow IT', _RISK_LABELS[risk] || risk, false, risk]);
+    }
+    if (d.type === 'host' && d.team_name) rows.push(['Team', d.team_name, false]);
+    const deg = _nodeDegree(d);
+    if (deg > 0) rows.push(['Connections', String(deg), false]);
+    // Enrichment facts (resolver-sourced).
     if (d.vendor) rows.push(['Vendor', d.vendor, false]);
     if (d.license) rows.push(['License', d.license, false]);
     if (d.homepage) {
@@ -1242,7 +1268,7 @@ function _renderSelectionFacts(d) {
     }
     if (!rows.length) { el.hidden = true; return; }
     el.hidden = false;
-    for (const [label, value, isLink] of rows) {
+    for (const [label, value, isLink, risk] of rows) {
         const row = document.createElement('div');
         row.className = 'graph-selection-fact';
         const key = document.createElement('span');
@@ -1250,6 +1276,7 @@ function _renderSelectionFacts(d) {
         key.textContent = label;
         const val = document.createElement(isLink ? 'a' : 'span');
         val.className = 'graph-selection-fact-value';
+        if (risk) val.classList.add('graph-selection-risk--' + risk);
         if (isLink) {
             val.href = value;
             val.target = '_blank';

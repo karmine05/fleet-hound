@@ -909,6 +909,10 @@ textarea {
     text-decoration: none;
 }
 .graph-selection-fact-value a:hover { text-decoration: underline; }
+/* Shadow-IT fact tinted by risk level. */
+.graph-selection-risk--high { color: var(--danger); font-weight: 600; }
+.graph-selection-risk--medium { color: var(--warning); font-weight: 600; }
+.graph-selection-risk--low { color: var(--caution); font-weight: 600; }
 
 .graph-selection-actions {
     display: flex;
