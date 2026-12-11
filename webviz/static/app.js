@@ -1243,6 +1243,30 @@ function _nodeDegree(d) {
     return n;
 }
 
+// _neighborBreakdown summarises WHAT a node connects to in the current
+// payload — "493 software, 6 users" — most-connected type first. Returns ''
+// when there are no neighbours so the caller can omit it.
+function _neighborBreakdown(d) {
+    if (!currentData || !currentData.links || !d) return '';
+    const typeById = new Map((currentData.nodes || []).map((n) => [n.id, n.type]));
+    const label = { host: 'hosts', user: 'users', software: 'software', category: 'categories', vendor: 'vendors' };
+    const counts = new Map();
+    for (const l of currentData.links) {
+        const s = typeof l.source === 'object' ? l.source.id : l.source;
+        const t = typeof l.target === 'object' ? l.target.id : l.target;
+        let other = null;
+        if (s === d.id) other = t;
+        else if (t === d.id) other = s;
+        if (other == null) continue;
+        const ty = typeById.get(other) || 'node';
+        counts.set(ty, (counts.get(ty) || 0) + 1);
+    }
+    return [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([ty, n]) => `${n} ${label[ty] || ty}`)
+        .join(', ');
+}
+
 // _renderSelectionFacts shows local context (Shadow-IT flag, team, connection
 // count) plus resolver-sourced enrichment facts (vendor, license, homepage,
 // provenance) on the selection card. Rows render only for fields the node
@@ -1261,7 +1285,10 @@ function _renderSelectionFacts(d) {
     }
     if (d.type === 'host' && d.team_name) rows.push(['Team', d.team_name, false]);
     const deg = _nodeDegree(d);
-    if (deg > 0) rows.push(['Connections', String(deg), false]);
+    if (deg > 0) {
+        const breakdown = _neighborBreakdown(d);
+        rows.push(['Connections', breakdown ? `${deg} · ${breakdown}` : String(deg), false]);
+    }
     // Enrichment facts (resolver-sourced).
     if (d.vendor) rows.push(['Vendor', d.vendor, false]);
     if (d.license) rows.push(['License', d.license, false]);
