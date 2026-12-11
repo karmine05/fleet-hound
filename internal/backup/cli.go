@@ -23,7 +23,8 @@ rebuild it with "fleethound etl --full-scan" after a restore if needed.
 
   default (no flags)   create a backup, then prune by retention
   --list               list backups, newest first
-  --verify [NAME]      verify one backup end-to-end; all when NAME is omitted
+  --verify NAME        verify one backup end-to-end
+  --verify-all         verify every backup
   --restore NAME       restore a backup into the config dir (asks to confirm)
   --yes                skip the restore confirmation (required when non-TTY)
   --with-snapshots     include snapshots/*.jsonl.gz (large; default off)

@@ -5,7 +5,7 @@
 [![Platform: Fleet](https://img.shields.io/badge/Platform-Fleet-blue?style=for-the-badge&logo=fleet)](https://fleetdm.com)
 [![Graph: Memgraph](https://img.shields.io/badge/Graph-Memgraph-brightgreen?style=for-the-badge&logo=neo4j)](https://memgraph.com)
 
-Fleet Hound pulls hosts, users, and installed-software inventory from a [Fleet](https://fleetdm.com) MDM/osquery server, builds an `(:User)-[:USES]->(:Host)<-[:INSTALLED_ON]-(:Software)` graph in [Memgraph](https://memgraph.com), enriches software nodes with [Wikipedia](https://www.wikipedia.org) categories, and serves a Go web dashboard for blast-radius queries, Shadow IT detection, extension risk, and per-snapshot graph diffs.
+Fleet Hound pulls hosts, users, and installed-software inventory from a [Fleet](https://fleetdm.com) MDM/osquery server, builds an `(:User)-[:USES]->(:Host)<-[:INSTALLED_ON]-(:Software)` graph in [Memgraph](https://memgraph.com), enriches software nodes with [Wikipedia](https://www.wikipedia.org) categories, and serves a Go web dashboard for blast-radius queries, pairwise relationship tracing, Shadow IT detection, extension risk, and per-snapshot graph diffs.
 
 Everything ships as two containers. There is no host-side Go toolchain or dev server in the supported path: the `webviz` image is a single static `fleethound` binary on distroless.
 
@@ -20,13 +20,15 @@ Everything ships as two containers. There is no host-side Go toolchain or dev se
 | **Command Deck** | Landing view: sampled fleet constellation, headline counts, Shadow IT / Extension / fleet-delta cards, and the current OODA cycle. Summaries only — each card deep-links into the view that owns the filters. | `GET /api/graph/full?sample=N`, `internal/api/graphapi/sample.go` |
 | **Universal Security Graph** | Models every host, user, and software install as nodes/edges in a Bolt-protocol graph DB. | `internal/ingest` → Memgraph |
 | **Differential ETL** | Tracks `last_run_timestamp` per team in the state file, fetches only `updated_at` deltas on subsequent runs. `--full-scan` overrides. | `fleethound etl`, `internal/etl`, `internal/fleet` |
-| **Blast Radius & Path Tracing** | Walks the graph from a compromised host, identity, or package to surface host reach, user impact, lateral movement, and platform spread. | `GET /api/blast-radius`, `GET /api/path` |
-| **Shadow IT Detection** | Flags software a user deliberately installed that is rare across the fleet, high-risk by category, or version-sprawled. | `GET /api/shadow-it`, `internal/catalog/shadow_it_filter.go` |
+| **Blast Radius & Path Tracing** | Walks the graph from a compromised host, identity, or package to surface host reach, user impact, lateral movement, and platform spread. Seeds carry risk context (extension band, built-in/superuser flags, vendor, seen window) plus the top co-installed software on the reached hosts; any result exports to CSV. | `GET /api/blast-radius`, `GET /api/path` |
+| **Pairwise Relationships** | Shortest paths between any 2–8 pinned nodes in one call (up to 28 pairs), rendered as a subgraph with per-pair via-chains and a union view. | `GET /api/relationships/paths` |
+| **Shadow IT Detection** | Flags software a user deliberately installed that is rare across the fleet, high-risk by category, or version-sprawled — each detection with first/last seen, install channels, and vendor, and a "new only" window filter. | `GET /api/shadow-it`, `internal/catalog/shadow_it_filter.go` |
 | **Extension Threat Intel** | Scores every browser extension (capability, trust, blocklist, rarity, install base) and plots prevalence × risk. | `internal/extintel`, `internal/extworker`, `GET /api/extensions` |
 | **Extension Removal** | Removes a browser extension from selected hosts with a one-off Fleet script, and can block reinstall. Off by default. | `internal/remediate`, `internal/api/remediation`, `POST /api/extensions/uninstall` |
 | **Wikipedia Enrichment** | Background worker attaches `category` + `description` to `Software` nodes; single-leader via a `flock` on the config volume. | `internal/enrich`, `fleethound categorize` |
 | **Graph Snapshots & Diff** | Streams the full graph to gzipped JSONL per ETL run; the UI diffs any two snapshots by node, edge, and property. | `internal/snapshot`, `GET /api/snapshots`, `GET /api/diff` |
 | **Software Authorization** | Operators approve software, mutating Shadow IT scoring on the next read. Persisted atomically. | `POST /api/authorize-software` |
+| **Operator-State Backup** | Checksummed archives of everything in `config/` that isn't rebuildable (approvals, publisher trust, threat feeds, audit log, watermarks; snapshots optional). `clear-db` refuses to wipe without a fresh backup. | `fleethound backup`, `internal/backup` |
 | **Autonomous OODA loop** | Optional in-container supervisor driving Observe→Orient→Decide→Act cycles on a timer. | `internal/ooda` |
 
 ---
@@ -47,18 +49,20 @@ Mobile keeps the headline numbers and drops the constellation to three labels.
 
 Type is identity (hosts indigo, identities teal, software slate); risk is a halo; size follows degree. Labels are counter-scaled so they stay 11px at any zoom, and a declutter pass drops any that would collide. Click to inspect, double-click to expand, `+` / `−` / `0` for zoom.
 
+The pin tray keeps pinned nodes on the canvas; **Find relationships** takes the newest pins (server caps at 8 ids = 28 pairs) with a hops selector, lists each pair's via-chain, and renders any pair — or their union — as a graph subgraph with a trail of crumbs back to the full graph.
+
 ![Security graph](assets/graph.png)
 
 ### Blast Radius
 
-Impact cascade by default: seed at the centre, then hosts, identities, and platforms on concentric rings, with the reachable-next halo. Radar stays available for the four normalized axes.
+Impact cascade by default: seed at the centre, then hosts, identities, and platforms on concentric rings, with the reachable-next halo. Radar stays available for the four normalized axes. Above the metrics, a seed header names the entity and carries risk-context chips — extension band/score, built-in/superuser flags, vendor, first/last seen, and the top co-installed software on the reached hosts — next to an **Export CSV** button that writes the whole calculation (seed, metrics, scores, details, related software) as one sectioned file.
 
 ![Impact cascade](assets/blast-cascade.png)
 ![Radar view](assets/blast-radar.png)
 
 ### Shadow IT
 
-Severity ring, detection-mix ribbon, and the filterable detection table. Approving a title suppresses it on the next read without a re-sync.
+Severity ring, detection-mix ribbon, and the filterable detection table. Each detection shows when it first and last appeared and through which channels (brew, programs, …); a **First Seen** window filter (24 h / 7 d / 30 d / 90 d) narrows the table to what just appeared. Approving a title suppresses it on the next read without a re-sync. The CSV export carries the time, channel, and vendor columns.
 
 ![Shadow IT](assets/shadow-it.png)
 
@@ -142,7 +146,7 @@ docker compose exec -T webviz fleethound etl --full-scan
 open http://127.0.0.1:8080
 ```
 
-Paste `WEBVIZ_API_TOKEN` when prompted; the UI stores it in `localStorage` and sends it as `Authorization: Bearer …` on every `/api/*` call.
+Paste `WEBVIZ_API_TOKEN` when prompted; the UI stores it in `sessionStorage` (cleared when the tab closes) and sends it as `Authorization: Bearer …` on every `/api/*` call.
 
 To skip step 3 forever, set `OODA_ENABLED=true` in `.env`: the container's first cycle behaves like `--full-scan` and later cycles are delta syncs.
 
@@ -165,7 +169,10 @@ docker compose exec -T webviz fleethound etl --teams 1,2
 # Wikipedia enrichment only
 docker compose exec -T webviz fleethound categorize --limit 0
 
-# Wipe the graph + watermarks, then re-baseline
+# Wipe the graph + watermarks, then re-baseline.
+# clear-db takes a checksummed backup of config/ (snapshots included)
+# first and refuses to wipe if that backup fails; --skip-backup is the
+# only way past it.
 docker compose exec -T webviz fleethound clear-db --yes
 docker compose exec -T webviz fleethound etl --full-scan
 
@@ -176,13 +183,18 @@ docker compose exec -T webviz fleethound etl --full-scan
 
 ### Backup and restore
 
-`config/` holds the only copies of operator data: `whitelist.json`, `audit.log`, `known_publishers.json` edits and `snapshots/`. Back it up before every upgrade or host move:
+`config/` holds the only copies of operator data: `whitelist.json`, `audit.log`, `known_publishers.json` and threat-feed edits, worker history, ETL watermarks and `snapshots/`. `fleethound backup` archives them as a checksummed tar.gz (with a `.sha256` sidecar and an in-archive manifest) under `config/backups/`, then prunes by retention (`BACKUP_RETAIN_DAYS` = 30, `BACKUP_RETAIN_MAX` = 50). Memgraph itself is derived data and is not archived.
 
 ```bash
-tar czf "config-$(date +%F).tgz" config/
+# Create a backup, then prune by retention (the default)
+docker compose exec -T webviz fleethound backup
+docker compose exec -T webviz fleethound backup --with-snapshots   # include snapshots/*.jsonl.gz (large)
+docker compose exec -T webviz fleethound backup --list             # list archives, newest first
+docker compose exec -T webviz fleethound backup --verify-all       # verify every archive end-to-end
+docker compose exec -T webviz fleethound backup --restore <name>   # restore into the config dir (confirms first)
 ```
 
-Restore by extracting the archive into the repository root before `./start.sh`. The Memgraph volume holds only derived data: after a Memgraph tag change or volume loss, rebuild it with `docker compose exec -T webviz fleethound etl --full-scan`.
+`clear-db` runs the same backup automatically before wiping, so a wipe is never one step away from losing operator state. Restore by extracting an archive (or `--restore`) into the repository root before `./start.sh`; after a Memgraph tag change or volume loss, rebuild the graph with `docker compose exec -T webviz fleethound etl --full-scan`.
 
 ### Upgrade and rollback
 
@@ -198,7 +210,7 @@ Snapshots are pruned on every ETL run: `SNAPSHOT_RETAIN_DAYS` (age horizon, defa
 
 ## CLI reference (`fleethound etl`, run in the container)
 
-Other subcommands: `serve` (the dashboard, image default), `clear-db`, `categorize`, `selfcheck`, `healthcheck`. Run `fleethound help` for the list.
+Other subcommands: `serve` (the dashboard, image default), `backup`, `clear-db`, `categorize`, `selfcheck`, `healthcheck`. Run `fleethound help` for the list.
 
 | Flag | Purpose |
 |------|---------|
@@ -230,6 +242,8 @@ Other subcommands: `serve` (the dashboard, image default), `clear-db`, `categori
 | `STATE_FILE` | no | Compose pins `/app/config/.state.json` (the writable mount) because the rootfs is read-only. |
 | `SNAPSHOT_DIR` | no | Default `config/snapshots`, i.e. `/app/config/snapshots` in the container. |
 | `SNAPSHOT_RETAIN_DAYS` / `SNAPSHOT_RETAIN_MAX` | no | Snapshot retention: 30 days / 5000 files. |
+| `BACKUP_DIR` | no | Archive directory for `fleethound backup`. Default `<config>/backups`. |
+| `BACKUP_RETAIN_DAYS` / `BACKUP_RETAIN_MAX` | no | Backup retention: 30 days / 50 archives. |
 | `DEBUG` | no | Extractor + auth diagnostics. |
 | `ENRICHER_ENABLED` / `_INTERVAL_SEC` / `_BATCH_SIZE` | no | Wikipedia worker tuning. |
 | `KNOWN_PUBLISHERS_FILE` | no | Override path of the known-good extension publisher list (default `config/known_publishers.json`). Edit that file to trust a publisher: add an entry with `name`, `added_at` (ISO 8601 UTC) and, for Chrome/Brave/Vivaldi/Opera, `chrome_publisher_ids` (the `u…` ID from the listing's publisher link). For Firefox, add `amo_author_ids` (integer `authors[].id` from `https://addons.mozilla.org/api/v5/addons/addon/<guid>/`). For Edge (no publisher ID in its store), list individual extensions in `edge_extension_ids`; they count only while the Edge store lists them as public. For Safari, add `apple_team_ids` (the 10-character code-signing team of the extension's containing app, e.g. `codesign -dv /Applications/X.app` → `TeamIdentifier`). Every store trusts only these IDs; `match_names` are display-only. Applied on the next scoring cycle; no rebuild. |
@@ -255,9 +269,10 @@ All routes are under `/api/`. Send the token as `Authorization: Bearer <token>` 
 | `GET /api/health` | DB ping; used by the Docker healthcheck. |
 | `GET /api/meta` | Counts for the topbar pill. |
 | `GET /api/graph/full?sample=N` | Graph payload; `sample` (20–300) returns a degree-ranked, type-balanced slice. The response reports `sample`, `total_nodes`, `total_links`. |
-| `GET /api/blast-radius?type=software&id=…&team=all` | Reachability set; `team` defaults to `all`, and `scope.totals` carries the denominators the UI shows. |
+| `GET /api/blast-radius?type=software&id=…&team=all` | Reachability set; `team` defaults to `all`, `scope.totals` carries the denominators the UI shows, `seed` the seed's risk context, and `related_software` the top co-installed titles by host overlap (software seeds). |
 | `GET /api/path?from=…&to=…` | Shortest path between two typed IDs. |
-| `GET /api/shadow-it` | Outlier-software ranking with whitelist suppression. |
+| `GET /api/relationships/paths?ids=host_5,user_beast,software_slack&max_hops=4` | Pairwise shortest paths between 2–8 typed IDs (max 28 pairs), `max_hops` 1–6 (default 4); returns per-pair paths, via-chains, and a summary. |
+| `GET /api/shadow-it` | Outlier-software ranking with whitelist suppression. Each detection carries `first_seen`/`last_seen`/`channels`/`vendor`; `new_within_days=N` keeps only detections first seen inside the window. |
 | `POST /api/authorize-software` | Mark software as approved. |
 | `GET /api/extensions?risk=…&store=…&search=…` | Scored extension inventory. |
 | `GET /api/extensions/uninstall/preflight?key=…` | Whether removal is possible: the Fleet token's role, and per host its status, eligibility and the reason when not eligible. |
