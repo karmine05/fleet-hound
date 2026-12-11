@@ -1344,6 +1344,33 @@ function expandNodeConnections(clickedNode) {
                 findAndShowConnections(clickedNode, allGraphData);
             });
 
+    } else if (clickedNode.type === 'category' || clickedNode.type === 'vendor') {
+        // Taxonomy hub: expand into the hub's software members — the same
+        // walk-out the inspector/right-click "members" pivot uses. Hubs only
+        // exist inline inside peer/member payloads, so the generic
+        // findAndShowConnections fallback below would find nothing for them.
+        const hubLabel = clickedNode.display_name || clickedNode.name || clickedNode.id;
+        showStatus(`Loading software in ${hubLabel}...`);
+        fetch(`/api/correlate?id=${encodeURIComponent(clickedNode.id)}&peers=members`)
+            .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
+            .then(hubData => {
+                if (!isLatestExpand()) return;
+                hubData = hubData.nodes.length > GRAPH_RENDER_BUDGET ? capGraphForRender(hubData, GRAPH_RENDER_BUDGET) : hubData;
+                _pushGraphTrail(hubLabel + ' members');
+                currentData = hubData;
+                renderGraph(hubData);
+                setTimeout(() => {
+                    d3.selectAll('.node').classed('highlight-node', d => d.id === clickedNode.id);
+                }, 100);
+                const memberCount = hubData.nodes.filter(n => n.type === 'software').length;
+                showStatus(`${hubLabel}: ${memberCount} software`);
+            })
+            .catch(error => {
+                console.error('Error loading hub members:', error);
+                showStatus('Error loading hub members', true);
+                findAndShowConnections(clickedNode, allGraphData);
+            });
+
     } else {
         findAndShowConnections(clickedNode, allGraphData);
     }
