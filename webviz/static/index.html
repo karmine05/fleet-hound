@@ -172,6 +172,12 @@
             <button class="btn btn-ghost" data-bind-click="b6">Center</button>
             <button class="btn btn-ghost" data-bind-click="b7">Reset</button>
             <button class="btn btn-ghost" data-bind-click="b8">Refresh</button>
+            <button id="graph-views-toggle" class="btn btn-ghost" aria-haspopup="dialog"
+                    aria-expanded="false"
+                    title="Save and restore named views (scope, layout, colors, pins)">
+                Views
+                <span id="graph-views-count" class="graph-labels-count" hidden>0</span>
+            </button>
         </div>
 
         <div class="toolbar-separator"></div>
@@ -238,6 +244,26 @@
             </div>
             <div class="scope-readout empty"></div>
             <span class="sr-only" aria-live="polite"></span>
+        </div>
+    </div>
+
+    <!-- Saved Views popover (B4): named {scope, layout, colors, pins}
+         snapshots in localStorage. Toggled from the toolbar "Views" button;
+         positioned under the button in JS (fixed positioning). -->
+    <div id="graph-views-popover" class="graph-views-popover" role="dialog"
+         aria-label="Saved graph views" hidden>
+        <div class="views-header">
+            <span class="views-title">Saved views</span>
+            <span class="views-hint">scope · layout · colors · pins</span>
+        </div>
+        <div class="views-save-row">
+            <input type="text" id="graph-views-name" class="views-name-input"
+                   placeholder="Name this view…" aria-label="View name" maxlength="40">
+            <button type="button" id="graph-views-save" class="btn btn-primary btn-sm">Save</button>
+        </div>
+        <div id="graph-views-list" class="views-list" role="list"></div>
+        <div id="graph-views-empty" class="views-empty" hidden>
+            No saved views yet — set up the graph, then save it here.
         </div>
     </div>
 

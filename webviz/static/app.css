@@ -3118,6 +3118,152 @@ input:focus + .slider {
     z-index: 100;
 }
 
+/* === SAVED VIEWS (B4) =====================================
+   Fixed-positioned under the toolbar "Views" button (JS sets
+   top/left from the button rect, clamped to the viewport). */
+.graph-views-popover {
+    position: fixed;
+    width: 340px;
+    max-height: 60vh;
+    overflow-y: auto;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-lg);
+    padding: var(--space-4);
+    z-index: 120;
+}
+
+.views-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+}
+
+.views-title {
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.views-hint {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+    white-space: nowrap;
+}
+
+.views-save-row {
+    display: flex;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+}
+
+.views-name-input {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+    padding: 6px 10px;
+    font: inherit;
+    font-size: var(--text-sm);
+}
+
+.views-name-input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.views-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+}
+
+.view-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+}
+
+.view-row:hover {
+    background: var(--bg-tertiary);
+    border-color: var(--border-hover);
+}
+
+.view-row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: var(--space-2);
+    background: none;
+    border: none;
+    border-radius: var(--radius-md);
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.view-row-main:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.view-row-name {
+    font-weight: 600;
+    color: var(--text-primary);
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.view-row-meta {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.view-row-x {
+    flex: 0 0 auto;
+    background: none;
+    border: none;
+    color: var(--text-tertiary);
+    font-size: var(--text-lg);
+    line-height: 1;
+    padding: 4px 8px;
+    border-radius: var(--radius-md);
+    cursor: pointer;
+}
+
+.view-row-x:hover {
+    color: var(--danger);
+    background: var(--danger-muted);
+}
+
+.view-row-x:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.views-empty {
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    padding: var(--space-2) 0;
+}
+
 /* === RESPONSIVE TOUCH BUMP =================================
    Plan-design-review Pass 6 6A: bump tappable targets to 44px
    on viewports ≤900px (tablets, phones, on-call from a phone).

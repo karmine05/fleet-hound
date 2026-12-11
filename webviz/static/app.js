@@ -2529,8 +2529,11 @@ if (document.readyState !== 'loading') {
 // link reproduces the exact filtered view. replaceState keeps filter
 // fiddling out of the browser history.
 let _scopeHashPaused = false;
-function _writeScopeHash() {
-    if (_scopeHashPaused) return;
+
+// _currentScopeParams serialises the three scope modules into one
+// URLSearchParams (the #scope= hash format). Shared by the hash writer and
+// saved views (B4), so a saved view captures exactly what a deep link would.
+function _currentScopeParams() {
     const params = new URLSearchParams();
     const labelScope = SessionLabelScope.get();
     if (labelScope.labels && labelScope.labels.length) {
@@ -2542,12 +2545,43 @@ function _writeScopeHash() {
     const tp = TeamPlatformScope.get();
     if (tp.team && tp.team !== 'all') params.set('team', tp.team);
     if (tp.platform && tp.platform !== 'all') params.set('platform', tp.platform);
-    const qs = params.toString();
+    return params;
+}
+
+function _writeScopeHash() {
+    if (_scopeHashPaused) return;
+    const qs = _currentScopeParams().toString();
     const hash = qs ? '#scope=' + encodeURIComponent(qs) : '';
     try {
         history.replaceState(null, '', hash || location.pathname + location.search);
     } catch (e) { /* ignore */ }
 }
+
+// _applyScopeParams writes a scope param set into the three scope modules.
+// Callers keep _scopeHashPaused around it so the hash writer and the graph
+// refresh subscribers stay quiet while a scope is being applied.
+// `clear` resets fields absent from params to their defaults (saved-view
+// restore must reproduce the scope exactly, including "no scope"); without
+// it only present fields are written (boot deep-link semantics).
+function _applyScopeParams(params, clear) {
+    const labels = (params.get('labels') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (labels.length || clear) {
+        SessionLabelScope.set({ labels, label_op: params.get('label_op') === 'OR' ? 'OR' : 'AND' });
+    }
+    if (clear) SoftwareScope.clear();
+    const swPatch = {};
+    SoftwareScope.fields.forEach((f) => { const v = params.get(f); if (v) swPatch[f] = v; });
+    if (Object.keys(swPatch).length) SoftwareScope.set(swPatch);
+    const tpPatch = {};
+    if (params.get('team')) tpPatch.team = params.get('team');
+    if (params.get('platform')) tpPatch.platform = params.get('platform');
+    if (clear) {
+        tpPatch.team = params.get('team') || 'all';
+        tpPatch.platform = params.get('platform') || 'all';
+    }
+    if (Object.keys(tpPatch).length) TeamPlatformScope.set(tpPatch, 'hash');
+}
+
 function _readScopeHash() {
     if (!location.hash.startsWith('#scope=')) return;
     let qs;
@@ -2555,17 +2589,7 @@ function _readScopeHash() {
     const params = new URLSearchParams(qs);
     _scopeHashPaused = true;
     try {
-        const labels = (params.get('labels') || '').split(',').map((s) => s.trim()).filter(Boolean);
-        if (labels.length) {
-            SessionLabelScope.set({ labels, label_op: params.get('label_op') === 'OR' ? 'OR' : 'AND' });
-        }
-        const patch = {};
-        SoftwareScope.fields.forEach((f) => { const v = params.get(f); if (v) patch[f] = v; });
-        if (Object.keys(patch).length) SoftwareScope.set(patch);
-        const tpPatch = {};
-        if (params.get('team')) tpPatch.team = params.get('team');
-        if (params.get('platform')) tpPatch.platform = params.get('platform');
-        if (Object.keys(tpPatch).length) TeamPlatformScope.set(tpPatch, 'hash');
+        _applyScopeParams(params, false);
     } finally {
         _scopeHashPaused = false;
     }
@@ -7005,6 +7029,7 @@ document.addEventListener('DOMContentLoaded', function () {
     _wireSoftwareUniverseUI();
     _initGraphColorMode();
     _initGraphLayoutMode();
+    _initGraphViewsUI();
     _initHideBuiltinToggle();
     renderPinTray();
     _renderGraphTrail();
@@ -7331,6 +7356,195 @@ function _syncPinButton() {
     if (!btn || !_graphSelected) return;
     const pinned = _getPins().some((p) => p.id === _graphSelected.id);
     btn.textContent = pinned ? 'Unpin' : 'Pin';
+}
+
+// ========================================
+// SAVED VIEWS (B4) — localStorage-backed named snapshots
+// ========================================
+// A saved view is {name, ts, scope, layout, colorMode, pins}: the whole
+// graph reading state in one entry. V1 lives in localStorage (HOUND.store);
+// promote to config/views.json when views deserve sharing. Restoring writes
+// the scope through the same _applyScopeParams path a #scope= deep link
+// uses, so a saved view and a shared link reproduce the same filtered graph.
+const _VIEWS_STORE_KEY = 'hound.savedViews';
+const _VIEWS_LIMIT = 20;
+
+function _getSavedViews() {
+    try {
+        const arr = JSON.parse(HOUND.store.get(_VIEWS_STORE_KEY, '[]'));
+        if (!Array.isArray(arr)) return [];
+        return arr.filter((v) => v && typeof v.name === 'string' && v.name);
+    } catch (e) { return []; }
+}
+
+function _setSavedViews(views) {
+    HOUND.store.set(_VIEWS_STORE_KEY, JSON.stringify(views.slice(0, _VIEWS_LIMIT)));
+    renderSavedViewsList();
+}
+
+function _timeAgo(ts) {
+    const s = Math.max(0, Math.floor((Date.now() - Number(ts || 0)) / 1000));
+    if (s < 60) return 'just now';
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + 'm ago';
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + 'h ago';
+    return Math.floor(h / 24) + 'd ago';
+}
+
+function _saveCurrentView(rawName) {
+    const name = String(rawName || '').trim();
+    if (!name) {
+        HOUND.toast('Name your view first', { duration: 2000 });
+        const input = document.getElementById('graph-views-name');
+        if (input) input.focus();
+        return;
+    }
+    const views = _getSavedViews();
+    const view = {
+        name,
+        ts: Date.now(),
+        scope: _currentScopeParams().toString(),
+        layout: _graphLayoutMode,
+        colorMode: _graphColorMode,
+        pins: _getPins().map((p) => ({ id: p.id, name: p.name, type: p.type || '' })),
+    };
+    const idx = views.findIndex((v) => v.name.toLowerCase() === name.toLowerCase());
+    if (idx >= 0) views[idx] = view; // same name = update in place
+    else views.unshift(view);
+    _setSavedViews(views);
+    const input = document.getElementById('graph-views-name');
+    if (input) input.value = '';
+    HOUND.toast((idx >= 0 ? 'Updated view "' : 'Saved view "') + name + '"', { type: 'success', duration: 1800 });
+}
+
+function _deleteSavedView(name) {
+    _setSavedViews(_getSavedViews().filter((v) => v.name !== name));
+    HOUND.toast('Deleted view "' + name + '"', { duration: 1800 });
+}
+
+function _viewMeta(v) {
+    const bits = [];
+    bits.push(v.scope ? (v.scope.length > 48 ? v.scope.slice(0, 48) + '…' : v.scope) : 'no scope');
+    if (v.layout && v.layout !== 'force') bits.push(v.layout);
+    if (v.colorMode && v.colorMode !== 'type') bits.push('color: ' + v.colorMode);
+    const pins = Array.isArray(v.pins) ? v.pins.length : 0;
+    if (pins) bits.push(pins + ' pin' + (pins === 1 ? '' : 's'));
+    bits.push(_timeAgo(v.ts));
+    return bits.join(' · ');
+}
+
+function _loadSavedView(v) {
+    if (!v) return;
+    // Scope: exact restore, including clearing fields the view never had.
+    let params;
+    try { params = new URLSearchParams(v.scope || ''); } catch (e) { params = new URLSearchParams(); }
+    _scopeHashPaused = true;
+    try { _applyScopeParams(params, true); } finally { _scopeHashPaused = false; }
+    _writeScopeHash();
+    // Layout + colour mode: set the module state, its persisted preference
+    // and the toolbar select, then re-render the payload already on screen.
+    if (_GRAPH_LAYOUT_MODES.includes(v.layout)) {
+        _graphLayoutMode = v.layout;
+        HOUND.store.set('hound.graphLayoutMode', v.layout);
+        const sel = document.getElementById('graph-layout-mode');
+        if (sel) sel.value = v.layout;
+    }
+    if (_GRAPH_COLOR_MODES.includes(v.colorMode)) {
+        _graphColorMode = v.colorMode;
+        HOUND.store.set('hound.graphColorMode', v.colorMode);
+        const sel = document.getElementById('graph-color-mode');
+        if (sel) sel.value = v.colorMode;
+    }
+    // Pins: replace the tray wholesale (the view owns its pins).
+    _setPins(Array.isArray(v.pins) ? v.pins.filter((p) => p && p.id) : []);
+    toggleGraphViewsPopover(false);
+    // Re-fetch under the restored scope (or mark stale so the next
+    // switch-to-Graph picks it up); meanwhile re-render what is on screen
+    // so layout/colour changes land immediately.
+    _scheduleGraphRefresh('saved-view');
+    if (currentData && currentData.nodes) renderGraph(currentData);
+    HOUND.toast('Loaded view "' + v.name + '"', { type: 'success', duration: 1800 });
+}
+
+function renderSavedViewsList() {
+    const list = document.getElementById('graph-views-list');
+    const empty = document.getElementById('graph-views-empty');
+    const count = document.getElementById('graph-views-count');
+    const views = _getSavedViews();
+    if (count) {
+        count.textContent = String(views.length);
+        count.hidden = views.length === 0;
+    }
+    if (!list) return;
+    if (empty) empty.hidden = views.length > 0;
+    list.textContent = '';
+    views.forEach((v) => {
+        const row = document.createElement('div');
+        row.className = 'view-row';
+        const load = document.createElement('button');
+        load.type = 'button';
+        load.className = 'view-row-main';
+        load.title = 'Load view "' + v.name + '"';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'view-row-name';
+        nameEl.textContent = v.name;
+        const metaEl = document.createElement('span');
+        metaEl.className = 'view-row-meta';
+        metaEl.textContent = _viewMeta(v);
+        load.append(nameEl, metaEl);
+        load.addEventListener('click', () => _loadSavedView(v));
+        const x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'view-row-x';
+        x.setAttribute('aria-label', 'Delete view ' + v.name);
+        x.textContent = '×';
+        x.addEventListener('click', (e) => { e.stopPropagation(); _deleteSavedView(v.name); });
+        row.append(load, x);
+        list.appendChild(row);
+    });
+}
+
+function toggleGraphViewsPopover(forceState) {
+    const pop = document.getElementById('graph-views-popover');
+    const btn = document.getElementById('graph-views-toggle');
+    if (!pop || !btn) return;
+    const willOpen = (forceState !== undefined) ? !!forceState : pop.hidden;
+    if (willOpen) {
+        renderSavedViewsList();
+        // Fixed positioning under the button (viewport coords), clamped so
+        // the panel never hangs off the right edge.
+        const r = btn.getBoundingClientRect();
+        pop.style.top = (r.bottom + 6) + 'px';
+        pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 356)) + 'px';
+        const input = document.getElementById('graph-views-name');
+        if (input) input.focus();
+    }
+    pop.hidden = !willOpen;
+    btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+}
+
+function _initGraphViewsUI() {
+    const btn = document.getElementById('graph-views-toggle');
+    const pop = document.getElementById('graph-views-popover');
+    if (!btn || !pop) return;
+    btn.addEventListener('click', () => toggleGraphViewsPopover());
+    const saveBtn = document.getElementById('graph-views-save');
+    const nameInput = document.getElementById('graph-views-name');
+    if (saveBtn) saveBtn.addEventListener('click', () => _saveCurrentView(nameInput ? nameInput.value : ''));
+    if (nameInput) nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); _saveCurrentView(nameInput.value); }
+    });
+    renderSavedViewsList();
+    // Outside click + Escape close (same pattern as the labels popover).
+    document.addEventListener('click', (e) => {
+        if (pop.hidden) return;
+        if (pop.contains(e.target) || btn.contains(e.target)) return;
+        toggleGraphViewsPopover(false);
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !pop.hidden) toggleGraphViewsPopover(false);
+    });
 }
 
 // ========================================
