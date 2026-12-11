@@ -181,6 +181,10 @@ const newSwarmQuery = `
 // Shadow IT detector's default swarm_days.
 const oodaSwarmDays = 7
 
+// oodaRareMax mirrors the Shadow IT detector's default rare_max: a title
+// on at most this many hosts is "rare" for the next-to-bad signal.
+const oodaRareMax = 2
+
 const shadowITQuery = `
                     UNWIND $threshold_rows AS tr
                     MATCH (s:Software)-[:INSTALLED_ON]->(h:Host {platform: tr.platform})
@@ -200,12 +204,16 @@ const shadowITQuery = `
 // (findings payload, summary for the cycle row).
 func decidePhase(ctx context.Context, db *graphdb.DB) (map[string]any, map[string]any) {
 	findings := map[string]any{
-		"generated_iso": app.PyISO(nowFn()),
-		"shadow_it":     []any{},
-		"new_swarm":     []any{},
-		"totals":        map[string]any{"hosts": 0, "users": 0, "software": 0, "uncategorized": 0},
+		"generated_iso":    app.PyISO(nowFn()),
+		"shadow_it":        []any{},
+		"new_swarm":        []any{},
+		"rare_next_to_bad": []any{},
+		"totals":           map[string]any{"hosts": 0, "users": 0, "software": 0, "uncategorized": 0},
 	}
-	summary := map[string]any{"shadow_it_count": 0, "new_swarm_count": 0, "uncategorized": 0, "hosts": 0}
+	summary := map[string]any{
+		"shadow_it_count": 0, "new_swarm_count": 0,
+		"rare_next_to_bad_count": 0, "uncategorized": 0, "hosts": 0,
+	}
 	if db == nil || !db.Available(ctx) {
 		return findings, summary
 	}
@@ -312,6 +320,83 @@ func decideQueries(ctx context.Context, db *graphdb.DB, findings, summary map[st
 	}
 	findings["new_swarm"] = swarm
 	summary["new_swarm_count"] = len(swarm)
+
+	// Rare-next-to-bad parity with Shadow IT detection 6: rare titles
+	// (<= oodaRareMax hosts) sharing a host with a flagged title — the
+	// shared catalog classifier or a stored high/critical risk_band.
+	// Read-only like every Decide query.
+	rareRows, err := db.Query(ctx, `
+		MATCH (s:Software)-[io:INSTALLED_ON]->(h:Host)
+		RETURN s.name AS name,
+		       coalesce(s.display_name, s.name) AS display_name,
+		       s.category AS db_category, s.sources AS db_sources,
+		       s.risk_band AS risk_band,
+		       collect(DISTINCT h.hostname) AS hosts,
+		       COUNT(DISTINCT h) AS host_count
+	`, nil)
+	if err != nil {
+		return fmt.Errorf("decide rare next to bad: %w", err)
+	}
+	badTitles := map[string][]string{}
+	rareCandidates := []map[string]any{}
+	for _, r := range rareRows {
+		name := graphdb.AsString(r["name"])
+		if !truthy(name) {
+			continue
+		}
+		cats := catalog.SourcesFrom(r["db_category"])
+		if catalog.IsSystemPackage(name, cats, catalog.SourcesFrom(r["db_sources"])) {
+			continue
+		}
+		hosts := catalog.SourcesFrom(r["hosts"])
+		band := graphdb.AsString(r["risk_band"])
+		if catalog.MatchHighRiskCategory(name, graphdb.AsString(r["display_name"]), cats) != "" ||
+			band == "high" || band == "critical" {
+			badTitles[name] = hosts
+			continue
+		}
+		hc, _ := graphdb.AsInt64(r["host_count"])
+		if hc <= int64(oodaRareMax) {
+			rareCandidates = append(rareCandidates, r)
+		}
+	}
+	type rareAdj struct {
+		name  string
+		hosts int64
+		bads  []string
+	}
+	var rareFlagged []rareAdj
+	for _, r := range rareCandidates {
+		hosts := catalog.SourcesFrom(r["hosts"])
+		bads := []string{}
+		for badName, badHosts := range badTitles {
+			if len(catalog.IntersectStrings(hosts, badHosts)) > 0 {
+				bads = append(bads, badName)
+			}
+		}
+		if len(bads) > 0 {
+			hc, _ := graphdb.AsInt64(r["host_count"])
+			sort.Strings(bads)
+			rareFlagged = append(rareFlagged, rareAdj{graphdb.AsString(r["name"]), hc, bads})
+		}
+	}
+	sort.Slice(rareFlagged, func(i, j int) bool {
+		if len(rareFlagged[i].bads) != len(rareFlagged[j].bads) {
+			return len(rareFlagged[i].bads) > len(rareFlagged[j].bads)
+		}
+		return rareFlagged[i].name < rareFlagged[j].name
+	})
+	if len(rareFlagged) > 50 {
+		rareFlagged = rareFlagged[:50]
+	}
+	rareFindings := make([]any, 0, len(rareFlagged))
+	for _, ra := range rareFlagged {
+		rareFindings = append(rareFindings, map[string]any{
+			"name": ra.name, "host_count": ra.hosts, "next_to": ra.bads,
+		})
+	}
+	findings["rare_next_to_bad"] = rareFindings
+	summary["rare_next_to_bad_count"] = len(rareFindings)
 	return nil
 }
 

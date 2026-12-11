@@ -37,93 +37,11 @@ const (
 // fresh-onboarding shape).
 const minSwarmNewInstalls = 3
 
-// matchHighRiskCategory mirrors detection 2's classification (Wikidata/DB
-// category match first, word-boundary name/title fallback) and returns the
-// matched category name or "". Shared by detection 2's neighbors — rare
-// title adjacency — which needs the bad set without detection 2's row loop.
-func matchHighRiskCategory(name, display string, dbCategories []string) string {
-	softwareLower := strings.ToLower(name)
-	displayLower := strings.ToLower(display)
-	for _, dbCat := range dbCategories {
-		dbCatLower := strings.ToLower(dbCat)
-		for _, c := range highRiskPatterns {
-			if httpx.WordMatch(strings.ToLower(c.name), dbCatLower) || anyWordMatch(c.patterns, dbCatLower) {
-				return c.name
-			}
-		}
-	}
-	for _, c := range highRiskPatterns {
-		for _, p := range c.patterns {
-			if httpx.WordMatch(p, softwareLower) || httpx.WordMatch(p, displayLower) {
-				return c.name
-			}
-		}
-	}
-	return ""
-}
-
-// intersectStrings returns the elements of a that also appear in b,
-// order-preserving on a; empty when disjoint.
-func intersectStrings(a, b []string) []string {
-	set := make(map[string]struct{}, len(b))
-	for _, v := range b {
-		set[v] = struct{}{}
-	}
-	out := []string{}
-	for _, v := range a {
-		if _, ok := set[v]; ok {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 // extBandToLevel maps extension worker bands to Shadow IT levels (the Shadow
 // IT UI has no "critical").
 var extBandToLevel = map[string]string{"critical": "high", "high": "high", "medium": "medium", "low": "low"}
 
 var levelRank = map[string]int{"low": 0, "medium": 1, "high": 2}
-
-// highRiskCategory is one HIGH_RISK_PATTERNS entry; a slice keeps python's
-// dict insertion order, which decides the first matching category.
-type highRiskCategory struct {
-	name     string
-	patterns []string
-}
-
-// highRiskPatterns: curated brand/binary names that are end-user-installable
-// and bypass IT review. All matches are word-boundary (httpx.WordMatch).
-// Generic terms and sanctioned dual-use dev/security tools are deliberately
-// excluded (see python source).
-var highRiskPatterns = []highRiskCategory{
-	{"Remote Access Tools", []string{
-		"teamviewer", "anydesk", "chrome remote desktop", "logmein",
-		"gotomypc", "remotepc", "splashtop", "realvnc", "tightvnc",
-		"ultravnc", "screenconnect", "connectwise control", "parsec",
-	}},
-	{"File Sharing", []string{
-		"dropbox", "wetransfer", "mega", "sync.com", "tresorit", "pcloud",
-		"bittorrent", "utorrent", "qbittorrent", "transmission",
-		"deluge", "vuze", "frostwire", "limewire",
-	}},
-	{"Communication Apps", []string{
-		"telegram", "telegram desktop",
-		"signal", "signal desktop",
-		"whatsapp", "whatsapp desktop",
-		"discord", "wechat", "viber", "kik messenger", "qq", "skype",
-	}},
-	{"Cryptocurrency Mining", []string{
-		"nicehash", "cgminer", "ethminer", "xmrig", "phoenixminer",
-		"claymore miner", "minergate", "bfgminer", "sgminer", "lolminer",
-		"t-rex miner", "gminer", "teamredminer",
-	}},
-	{"Tor/Privacy Tools", []string{
-		"tor browser", "tails", "proxifier", "psiphon", "tunnelbear",
-		"nordvpn", "expressvpn", "protonvpn", "mullvad", "surfshark",
-		"private internet access", "cyberghost", "ipvanish",
-		"hotspot shield",
-	}},
-}
 
 // recommendations: category-specific advice. Keys match highRiskPatterns.
 var recommendations = map[string]string{
@@ -712,36 +630,14 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		var matches []match
 		for _, rec := range rows {
 			name := graphdb.AsString(rec["software_name"])
-			softwareLower := strings.ToLower(name)
-			displayLower := strings.ToLower(graphdb.AsString(or(rec["display_name"], rec["software_name"])))
 			dbCategories := stringsOf(rec["db_category"])
 			if catalog.IsSystemPackage(name, dbCategories, stringsOf(rec["db_sources"])) {
 				continue
 			}
-			matched := ""
-			// 1. Wikidata category match first (highest signal).
-		catLoop:
-			for _, dbCat := range dbCategories {
-				dbCatLower := strings.ToLower(dbCat)
-				for _, c := range highRiskPatterns {
-					if httpx.WordMatch(strings.ToLower(c.name), dbCatLower) || anyWordMatch(c.patterns, dbCatLower) {
-						matched = c.name
-						break catLoop
-					}
-				}
-			}
-			// 2. Fallback: word-boundary match on name or title.
-			if matched == "" {
-			nameLoop:
-				for _, c := range highRiskPatterns {
-					for _, p := range c.patterns {
-						if httpx.WordMatch(p, softwareLower) || httpx.WordMatch(p, displayLower) {
-							matched = c.name
-							break nameLoop
-						}
-					}
-				}
-			}
+			// Shared classifier (catalog) so detection 2, detection 6
+			// and OODA Decide never disagree on what is high-risk.
+			matched := catalog.MatchHighRiskCategory(name,
+				graphdb.AsString(or(rec["display_name"], rec["software_name"])), dbCategories)
 			if matched != "" {
 				matches = append(matches, match{rec, matched})
 			}
@@ -1131,7 +1027,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			}
 			hosts := stringsOf(rec["hosts"])
 			band := graphdb.AsString(rec["risk_band"])
-			if matchHighRiskCategory(name, graphdb.AsString(rec["display_name"]),
+			if catalog.MatchHighRiskCategory(name, graphdb.AsString(rec["display_name"]),
 				stringsOf(rec["db_category"])) != "" || band == "high" || band == "critical" {
 				badTitles[name] = hosts
 				continue
@@ -1150,7 +1046,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			hosts := stringsOf(rec["hosts"])
 			a := adjacency{rec: rec}
 			for badName, badHosts := range badTitles {
-				if sharedHosts := intersectStrings(hosts, badHosts); len(sharedHosts) > 0 {
+				if sharedHosts := catalog.IntersectStrings(hosts, badHosts); len(sharedHosts) > 0 {
 					a.bads = append(a.bads, badName)
 					a.hosts = append(a.hosts, sharedHosts...)
 				}
@@ -1281,15 +1177,6 @@ func sensitiveBucketOf(buckets []string) string {
 		}
 	}
 	return ""
-}
-
-func anyWordMatch(patterns []string, text string) bool {
-	for _, p := range patterns {
-		if httpx.WordMatch(p, text) {
-			return true
-		}
-	}
-	return false
 }
 
 func recommendationFor(category string) string {
