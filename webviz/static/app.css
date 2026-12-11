@@ -3236,6 +3236,22 @@ input:focus + .slider {
     text-overflow: ellipsis;
 }
 
+/* "shared" pill on views stored server-side (config/views.json) */
+.view-row-badge {
+    display: inline-block;
+    margin-left: var(--space-2);
+    padding: 0 5px;
+    font-family: var(--font-mono);
+    font-size: 8px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    vertical-align: 1px;
+}
+
 .view-row-x {
     flex: 0 0 auto;
     background: none;

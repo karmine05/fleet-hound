@@ -80,6 +80,7 @@ func New(cfg *config.Webviz, db *graphdb.DB, log *slog.Logger) *Server {
 		DB:                   db,
 		Log:                  log,
 		Whitelist:            &app.Whitelist{Path: cfg.WhitelistFile},
+		Views:                &app.ViewStore{Path: cfg.ViewsFile},
 		UninstallJobs:        remediate.NewStore(cfg.ExtensionUninstallJobsPath),
 		StartEnricher:        s.ensureEnricherStarted,
 		StartOODA:            s.ensureOODAStarted,
@@ -98,6 +99,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/health", s.handleHealth)
 	m.Handle("POST /api/authorize-software", httpx.Handle(s.cfg.DebugErrorDetails, s.handleAuthorizeSoftware))
 	m.HandleFunc("GET /api/audit", s.handleAudit)
+	m.HandleFunc("GET /api/views", s.handleViewsList)
+	m.HandleFunc("POST /api/views", s.handleViewsSave)
+	m.HandleFunc("DELETE /api/views/{name}", s.handleViewsDelete)
 	m.HandleFunc("GET /{$}", s.handleIndex)
 	m.HandleFunc("GET /static/{path...}", s.handleStatic)
 

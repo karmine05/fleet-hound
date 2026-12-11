@@ -30,6 +30,7 @@ type Deps struct {
 	Log *slog.Logger   // `logger`
 
 	Whitelist *Whitelist // load_whitelist / save_whitelist / WHITELIST_FILE
+	Views     *ViewStore // config/views.json — shared saved graph views
 
 	// Extension removal. Fleet is nil when FLEET_URL or FLEET_API_TOKEN is
 	// unset; UninstallJobs is the run history.

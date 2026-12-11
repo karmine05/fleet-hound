@@ -7527,6 +7527,21 @@ function _syncPinButton() {
 const _VIEWS_STORE_KEY = 'hound.savedViews';
 const _VIEWS_LIMIT = 20;
 
+// _serverViews holds the shared list from GET /api/views (newest first);
+// null means the server store is unreachable and the module falls back to
+// the localStorage V1 behaviour. When non-null the popover lists the
+// shared views and saves/deletes go to config/views.json on the server.
+let _serverViews = null;
+
+function _refreshServerViews() {
+    return _fetchJSONOrThrow('/api/views')
+        .then((data) => {
+            _serverViews = Array.isArray(data && data.views) ? data.views : [];
+        })
+        .catch(() => { _serverViews = null; })
+        .then(() => { renderSavedViewsList(); });
+}
+
 function _getSavedViews() {
     try {
         const arr = JSON.parse(HOUND.store.get(_VIEWS_STORE_KEY, '[]'));
@@ -7558,7 +7573,6 @@ function _saveCurrentView(rawName) {
         if (input) input.focus();
         return;
     }
-    const views = _getSavedViews();
     const view = {
         name,
         ts: Date.now(),
@@ -7567,16 +7581,55 @@ function _saveCurrentView(rawName) {
         colorMode: _graphColorMode,
         pins: _getPins().map((p) => ({ id: p.id, name: p.name, type: p.type || '' })),
     };
-    const idx = views.findIndex((v) => v.name.toLowerCase() === name.toLowerCase());
-    if (idx >= 0) views[idx] = view; // same name = update in place
-    else views.unshift(view);
-    _setSavedViews(views);
-    const input = document.getElementById('graph-views-name');
-    if (input) input.value = '';
-    HOUND.toast((idx >= 0 ? 'Updated view "' : 'Saved view "') + name + '"', { type: 'success', duration: 1800 });
+    const clearInput = () => {
+        const input = document.getElementById('graph-views-name');
+        if (input) input.value = '';
+    };
+    // Server first: views live in config/views.json so every operator sees
+    // them. The localStorage V1 path stays as the offline fallback.
+    fetch('/api/views', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            name: view.name,
+            scope: view.scope,
+            layout: view.layout,
+            colorMode: view.colorMode,
+            pins: view.pins,
+        }),
+    })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+        .then((res) => {
+            _serverViews = Array.isArray(res.views) ? res.views : [];
+            clearInput();
+            renderSavedViewsList();
+            HOUND.toast('Saved view "' + name + '" (shared)', { type: 'success', duration: 1800 });
+        })
+        .catch(() => {
+            const views = _getSavedViews();
+            const idx = views.findIndex((v) => v.name.toLowerCase() === name.toLowerCase());
+            if (idx >= 0) views[idx] = view; // same name = update in place
+            else views.unshift(view);
+            _setSavedViews(views);
+            clearInput();
+            HOUND.toast((idx >= 0 ? 'Updated view "' : 'Saved view "') + name + '" (local)', { type: 'success', duration: 1800 });
+        });
 }
 
 function _deleteSavedView(name) {
+    if (_serverViews !== null) {
+        fetch('/api/views/' + encodeURIComponent(name), { method: 'DELETE' })
+            .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+            .then((res) => {
+                _serverViews = Array.isArray(res.views) ? res.views : [];
+                renderSavedViewsList();
+                HOUND.toast('Deleted view "' + name + '"', { duration: 1800 });
+            })
+            .catch(() => {
+                HOUND.toast('Could not delete view "' + name + '"', { type: 'error', duration: 2400 });
+            });
+        return;
+    }
     _setSavedViews(_getSavedViews().filter((v) => v.name !== name));
     HOUND.toast('Deleted view "' + name + '"', { duration: 1800 });
 }
@@ -7629,13 +7682,19 @@ function renderSavedViewsList() {
     const list = document.getElementById('graph-views-list');
     const empty = document.getElementById('graph-views-empty');
     const count = document.getElementById('graph-views-count');
-    const views = _getSavedViews();
+    const shared = _serverViews !== null;
+    const views = shared ? _serverViews : _getSavedViews();
     if (count) {
         count.textContent = String(views.length);
         count.hidden = views.length === 0;
     }
     if (!list) return;
-    if (empty) empty.hidden = views.length > 0;
+    if (empty) {
+        empty.hidden = views.length > 0;
+        empty.textContent = shared
+            ? 'No shared views yet — save the current graph to share it.'
+            : 'No saved views yet.';
+    }
     list.textContent = '';
     views.forEach((v) => {
         const row = document.createElement('div');
@@ -7647,6 +7706,12 @@ function renderSavedViewsList() {
         const nameEl = document.createElement('span');
         nameEl.className = 'view-row-name';
         nameEl.textContent = v.name;
+        if (shared) {
+            const badge = document.createElement('span');
+            badge.className = 'view-row-badge';
+            badge.textContent = 'shared';
+            nameEl.appendChild(badge);
+        }
         const metaEl = document.createElement('span');
         metaEl.className = 'view-row-meta';
         metaEl.textContent = _viewMeta(v);
@@ -7670,6 +7735,9 @@ function toggleGraphViewsPopover(forceState) {
     const willOpen = (forceState !== undefined) ? !!forceState : pop.hidden;
     if (willOpen) {
         renderSavedViewsList();
+        // Re-pull the shared list so another operator's saves/deletes show
+        // up without a page reload (cached state renders first).
+        _refreshServerViews();
         // Fixed positioning under the button (viewport coords), clamped so
         // the panel never hangs off the right edge.
         const r = btn.getBoundingClientRect();
@@ -7697,6 +7765,7 @@ function _initGraphViewsUI() {
         if (e.key === 'Enter') { e.preventDefault(); _saveCurrentView(nameInput.value); }
     });
     renderSavedViewsList();
+    _refreshServerViews();
     // Outside click + Escape close (same pattern as the labels popover).
     document.addEventListener('click', (e) => {
         if (pop.hidden) return;

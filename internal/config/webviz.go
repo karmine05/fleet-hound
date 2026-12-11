@@ -32,6 +32,7 @@ type Webviz struct {
 	StaticDir     string // WEBVIZ_STATIC_DIR (default ./webviz/static)
 	WhitelistFile string // <ConfigDir>/whitelist.json (python: /app/config/whitelist.json)
 	AuditFile     string // <ConfigDir>/audit.log
+	ViewsFile     string // <ConfigDir>/views.json (shared saved graph views)
 	SnapshotDir   string // SNAPSHOT_DIR, default <ConfigDir>/snapshots
 
 	EnricherEnabled     bool   // ENRICHER_ENABLED (default true)
@@ -108,6 +109,7 @@ func LoadWebviz() *Webviz {
 		StaticDir:          static,
 		WhitelistFile:      in("whitelist.json"),
 		AuditFile:          in("audit.log"),
+		ViewsFile:          in("views.json"),
 		SnapshotDir:        snap,
 
 		EnricherEnabled:     Bool("ENRICHER_ENABLED", true),
