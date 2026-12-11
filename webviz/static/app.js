@@ -3835,6 +3835,25 @@ function exportShadowDetectionsCsv() {
     showStatus(`Exported ${rows.length} detection${rows.length === 1 ? '' : 's'} to CSV`);
 }
 
+// Signal-first ordering for the detection list. The API returns rows grouped
+// by type with the 600+ bulk outliers first, which buries the few findings
+// that actually matter. Re-sort client-side so the strongest signal leads;
+// Array.sort is stable, so the backend's intra-type order (e.g. outliers by
+// host_count asc) is preserved within each rank. Presentation only — the
+// payload, the API contract and the composition counts are untouched.
+const _SHADOW_SIGNAL_RANK = {
+    rare_next_to_bad: 0, // rare title co-resident with flagged software
+    new_swarm: 1,        // mass first-seen burst on one host (recent activity)
+    high_risk: 2,        // security-sensitive category
+    builtin_account: 3,  // default/service accounts (hygiene)
+    version_sprawl: 4,   // poor patch management (hygiene)
+    outlier: 5,          // bulk rarity — the long tail
+};
+function _shadowSignalRank(d) {
+    const r = _SHADOW_SIGNAL_RANK[d && d.detection_type];
+    return r === undefined ? 6 : r;
+}
+
 async function loadShadowITDetections() {
     const teamFilter = document.getElementById('shadow-team-filter-new').value;
 
@@ -3884,6 +3903,9 @@ async function loadShadowITDetections() {
         const data = await response.json();
         if (!isLatest()) return;
         if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+        if (Array.isArray(data.detections)) {
+            data.detections.sort((a, b) => _shadowSignalRank(a) - _shadowSignalRank(b));
+        }
         shadowITData = data;
 
         renderShadowComposition(data);
