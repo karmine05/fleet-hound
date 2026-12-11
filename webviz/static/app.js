@@ -3922,6 +3922,16 @@ function showDetectionDetails(detection) {
     const modal = document.getElementById('detection-details-modal');
     const body = document.getElementById('detection-details-body');
 
+    // Pillar D: findings deep-link into the graph. Builtin accounts are
+    // users, everything else that names software links to it; swarm rows
+    // carry a hostname (not a typed host id), so they get no jump.
+    let graphId = '';
+    if (detection.software_name && detection.detection_type === 'builtin_account') {
+        graphId = 'user_' + detection.software_name;
+    } else if (detection.software_name && detection.detection_type !== 'new_swarm') {
+        graphId = 'software_' + detection.software_name;
+    }
+
     const safeRiskClass = ['high','medium','low'].includes(detection.risk_level) ? detection.risk_level : 'low';
     const platforms = (detection.platforms || []).filter(Boolean).map(escapeHtml).join(', ');
     const hostsHtml = (detection.affected_hosts || []).map(h => `<div style="padding: 1px 0;">&#8226; ${escapeHtml(h)}</div>`).join('');
@@ -4006,7 +4016,8 @@ function showDetectionDetails(detection) {
             <div>${escapeHtml(detection.recommendation)}</div>
         </div>
         <div style="margin-top: var(--space-5); text-align: right;">
-            <button class="btn btn-success" id="authorize-btn">
+            ${graphId ? `<button class="btn btn-ghost" id="graph-jump-btn">View on graph →</button>` : ''}
+            <button class="btn btn-success" id="authorize-btn"${graphId ? ' style="margin-left: var(--space-2);"' : ''}>
                 Authorize Software
             </button>
             <div style="font-size: var(--text-xs); color: var(--text-tertiary); margin-top: var(--space-1);">
@@ -4020,6 +4031,14 @@ function showDetectionDetails(detection) {
     const authorizeBtn = body.querySelector('#authorize-btn');
     if (authorizeBtn) {
         authorizeBtn.onclick = () => authorizeSoftware(detection.software_name, softwareTitle(detection));
+    }
+    const graphJumpBtn = body.querySelector('#graph-jump-btn');
+    if (graphJumpBtn) {
+        graphJumpBtn.onclick = () => {
+            modal.classList.remove('visible');
+            if (typeof switchView === 'function') switchView('graph');
+            setTimeout(() => _jumpToCorrelation(graphId), 60);
+        };
     }
 
     modal.classList.add('visible');
