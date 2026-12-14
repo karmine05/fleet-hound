@@ -85,6 +85,11 @@ func resolveBySource(ctx context.Context, it item, client *http.Client) (resolve
 			return r, true
 		}
 	}
+	if hasSource(it, "programs") {
+		if r, ok := resolveWinget(ctx, it.name, client); ok {
+			return r, true
+		}
+	}
 	return resolved{}, false
 }
 

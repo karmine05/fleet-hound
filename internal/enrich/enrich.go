@@ -76,7 +76,7 @@ const (
 	cypherWriteEnriched = `
                 MATCH (s:Software {name: $name})
                 SET s.category = $category,
-                    s.wikidata_description = $desc,
+                    s.wikidata_description = coalesce($desc, s.wikidata_description),
                     s.last_categorized = datetime(),
                     s.enrich_gate_passed = true,
                     s.categorization_source = $source,
