@@ -457,6 +457,13 @@ var windowsSystemNameRE = pyRegexp("(?i)", `^(`+
 	`|.*local experience pack.*`+
 	`|cp210x.*|ene video capture.*|elan (touchpad|trackpoint).*|red hat qxl.*|`+
 	`intel.{0,2} ?proset.*`+
+	// Flag-contamination audit (docs/enrichment-scope.md §2 G1): the anchored
+	// `cuda` branch requires a separator tail, so cudart/cupti slipped through,
+	// and cublas/ctadvisor had no branch at all — all four are CUDA toolkit
+	// components installed as one family (the surrounding cublas/cuda/cufft/
+	// curand/cuobjdump entries confirm it). Application Verifier ships as a
+	// Windows SDK driver-development component.
+	`|cublas|cudart|cupti|ctadvisor|application verifier`+
 	`)([-. ].*)?$`)
 
 // windowsSystemMarkerRE catches plumbing markers that appear mid-name
@@ -467,6 +474,13 @@ var windowsSystemMarkerRE = pyRegexp("(?i)", `(\b2013\b|\bmui\b|service pack|\bk
 // plumbing, not software for taxonomy: they never resolve on any resolver and
 // must not consume enrich attempts or shadow-IT slots.
 var windowsUpdateRE = pyRegexp("(?i)", `^(security update|update) for .*\((kb[0-9]+)`)
+
+// templateVarRE matches unexpanded installer template variables — the
+// ${{arpdisplayname}} shape WiX/MSI inventory leaves behind when a variable
+// never resolves. Full match only: a real product name never looks like this,
+// and the string carries no identity any resolver could match (Dec 2026 scope
+// audit: it was stamped as shadow IT on a windows host).
+var templateVarRE = pyRegexp("", `^\$\{\{[^{}]*\}\}$`)
 
 // Windows first-party component IDs and shipped services (census of the Dec
 // 2026 candidate pool: microsoft.creddialoghost, windows.shellexperiencehost,
@@ -552,6 +566,11 @@ func IsSystemPackage(name string, dbCategories []string, sources []string) bool 
 	nm := pyStrip(strings.ToLower(name))
 	// python: not any(c.isalnum() for c in nm)
 	if !strings.ContainsFunc(nm, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+		return true
+	}
+	// Unexpanded installer template variable (${{arpdisplayname}}): no product
+	// identity, never resolvable, must not reach the enrich queue or shadow-IT.
+	if templateVarRE.MatchString(nm) {
 		return true
 	}
 	if systemPackageRE.MatchString(nm) || nonUserFacingRE.MatchString(nm) {

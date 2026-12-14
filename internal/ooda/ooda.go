@@ -195,10 +195,16 @@ const shadowITQuery = `
                     WITH s, min(host_count) AS host_count
                     RETURN s.name AS name,
                            s.category AS category,
+                           s.sources AS sources,
                            host_count
                     ORDER BY (s.category IS NULL) DESC, host_count ASC, s.name ASC
-                    LIMIT 50
+                    LIMIT 2000
                     `
+
+// The query over-fetches candidates (LIMIT 2000) because the IsSystemPackage
+// gate runs in Go, not Cypher: plumbing, unexpanded installer templates and
+// pkg-feed noise must not reach the stamped shadow_it flag (Dec 2026 scope
+// audit, docs/enrichment-scope.md §2 G1). shadowFindingsFrom filters and caps.
 
 // decidePhase computes Shadow IT outliers + graph totals. Returns
 // (findings payload, summary for the cycle row).
@@ -234,6 +240,36 @@ func stampShadowITFlags(ctx context.Context, db *graphdb.DB, shadow []any) error
 		"MATCH (s:Software) WHERE s.shadow_it = true AND NOT s.name IN $names REMOVE s.shadow_it",
 		map[string]any{"names": names})
 	return err
+}
+
+// shadowFindingsFrom converts rare-app rows into Decide findings, applying the
+// same IsSystemPackage gate the /api/shadow-it dashboard applies per finding:
+// the stamped shadow_it flag must never contain OS plumbing, unexpanded
+// installer templates or pkg-feed noise (Dec 2026 scope audit: azcmagent.exe,
+// createdump.exe, the CUDA toolkit family and ${{arpdisplayname}} were all
+// stamped before this gate existed). Rows arrive pre-sorted by the query;
+// limit caps the finding list the way the query's old LIMIT 50 did, after
+// filtering so the cap never spends a slot on plumbing.
+func shadowFindingsFrom(rows []map[string]any, limit int) []any {
+	shadow := make([]any, 0, len(rows))
+	for _, r := range rows {
+		name := graphdb.AsString(r["name"])
+		if !truthy(name) {
+			continue
+		}
+		if catalog.IsSystemPackage(name, catalog.SourcesFrom(r["category"]),
+			catalog.SourcesFrom(r["sources"])) {
+			continue
+		}
+		hc, _ := graphdb.AsInt64(r["host_count"])
+		shadow = append(shadow, map[string]any{
+			"name": name, "category": r["category"], "host_count": hc,
+		})
+		if limit > 0 && len(shadow) >= limit {
+			break
+		}
+	}
+	return shadow
 }
 
 func decidePhase(ctx context.Context, db *graphdb.DB) (map[string]any, map[string]any) {
@@ -317,14 +353,7 @@ func decideQueries(ctx context.Context, db *graphdb.DB, findings, summary map[st
 	if err != nil {
 		return fmt.Errorf("decide shadow it: %w", err)
 	}
-	shadow := make([]any, 0, len(rows))
-	for _, r := range rows {
-		if !truthy(r["name"]) {
-			continue
-		}
-		hc, _ := graphdb.AsInt64(r["host_count"])
-		shadow = append(shadow, map[string]any{"name": r["name"], "category": r["category"], "host_count": hc})
-	}
+	shadow := shadowFindingsFrom(rows, 50)
 	findings["shadow_it"] = shadow
 	summary["shadow_it_count"] = len(shadow)
 
