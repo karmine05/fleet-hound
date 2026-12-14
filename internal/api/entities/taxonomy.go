@@ -71,6 +71,23 @@ func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 		}
 		out = append(out, row)
 	}
+	// Bucket software coverage must be distinct titles across the bucket, not
+	// the sum of its categories' counts: software in two categories of one
+	// bucket was double-counted, so the tile promised more packages than the
+	// scoped graph (which unions by name) ever delivered — the same disease
+	// as the flattened queue_remaining. Hosts already dedupe this way.
+	bucketSw, err := db.Query(ctx,
+		"MATCH (c:Category)<-[:IN_CATEGORY]-(s:Software) "+
+			"RETURN c.bucket AS bucket, count(DISTINCT s.name) AS software_count", nil)
+	if err != nil {
+		return err
+	}
+	bucketSwBy := map[string]int64{}
+	for _, rec := range bucketSw {
+		if b, ok := rec["bucket"].(string); ok {
+			bucketSwBy[b] = intOf(rec["software_count"])
+		}
+	}
 	buckets := map[string]map[string]any{}
 	for _, row := range out {
 		bname, _ := row["bucket"].(string)
@@ -85,6 +102,9 @@ func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 	for name, b := range buckets {
 		if hc, ok := bucketHostBy[name]; ok {
 			b["host_count"] = hc
+		}
+		if sc, ok := bucketSwBy[name]; ok {
+			b["software_count"] = sc
 		}
 	}
 	bucketList := make([]map[string]any, 0, len(buckets))

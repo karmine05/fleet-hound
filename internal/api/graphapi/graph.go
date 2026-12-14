@@ -211,15 +211,24 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 		add(userNode(rec))
 	}
 
+	// The unscoped full graph shows the busiest 50 software titles (a sample,
+	// not a lie: meta carries totals). A software-side scope is the operator's
+	// deliberate narrowing — capping it would silently drop the very packages
+	// they clicked (python's 251 members once rendered as 50).
+	limitClause := "LIMIT 50 "
+	if swFrag != "" {
+		limitClause = "LIMIT 500 "
+	}
+
 	swRecs, err := db.Query(ctx, "MATCH (s:Software)-[:INSTALLED_ON]->(h:Host) "+
 		"WHERE 1=1"+frag+swFrag+
 		" OPTIONAL MATCH (s)-[:IN_CATEGORY]->(c:Category) "+
 		" OPTIONAL MATCH (s)-[:PUBLISHED_BY]->(v:Vendor) "+
-		" WITH s, c, collect(DISTINCT v.slug) AS vendor_slugs, COUNT(DISTINCT h) AS host_count "+
+		" WITH s, collect(DISTINCT v.slug) AS vendor_slugs, collect(DISTINCT c.bucket) AS buckets, COUNT(DISTINCT h) AS host_count "+
 		"ORDER BY host_count DESC "+
-		"LIMIT 50 "+
+		limitClause+
 		"RETURN s.name AS name, coalesce(s.display_name, s.name) AS display_name, s.last_version AS last_version, "+
-		"        s.category AS category, s.kind AS kind, c.bucket AS bucket, "+
+		"        s.category AS category, s.kind AS kind, buckets[0] AS bucket, "+
 		"        s.wikidata_description AS description, "+
 		"        s.vendor AS vendor, s.license AS license, s.homepage AS homepage, "+
 		"        s.categorization_source AS categorization_source, "+

@@ -1038,6 +1038,17 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
             .slice(0, 12)
             .map((n) => n.id)
     );
+    // A software-side scope (vendor/category/family/…) narrows the payload to
+    // the operator's pick, so every software node in the view IS the thing
+    // they clicked: label it. Degree ranking otherwise drowns five scoped
+    // packages under thirty-five host labels (the "I clicked 5 packages and
+    // saw two" report).
+    const swScopeActive = SoftwareScope.fields.some((f) => SoftwareScope.get()[f]);
+    if (swScopeActive) {
+        nodesToRender.forEach((n) => {
+            if (n.type === 'software') labelled.add(n.id);
+        });
+    }
 
     // A separate layer drawn after the nodes: labels are inside the
     // node radius field, and a sibling circle would otherwise paint
