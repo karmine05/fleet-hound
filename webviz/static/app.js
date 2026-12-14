@@ -2384,7 +2384,11 @@ function renderPostureReport(meta, shadow, ooda, enrich) {
         parts.push('<section class="posture-section"><h3>Enrichment coverage</h3><dl class="posture-grid">' +
             `<div><dt>Categorized</dt><dd>${postureNum(cat)} / ${postureNum(total)}` +
             (pct != null ? ` (${pct}%)` : '') + '</dd></div>' +
-            `<div><dt>Queue remaining</dt><dd>${postureNum(enrich.queue_remaining)}</dd></div>` +
+            `<div><dt>Actionable candidates</dt><dd>${postureNum(enrich.queue_candidates)}` +
+            ` (${postureNum(enrich.queue_ready)} ready · ${postureNum(enrich.queue_cooldown)} cooling)</dd></div>` +
+            `<div><dt>Out of scope</dt><dd>${postureNum(enrich.queue_out_of_scope)}</dd></div>` +
+            `<div><dt>System packages</dt><dd>${postureNum(enrich.queue_system_packages)}</dd></div>` +
+            `<div><dt>Browser extensions</dt><dd>${postureNum(enrich.queue_extensions)}</dd></div>` +
             `<div><dt>Last tick</dt><dd>${escapeHtml(postureWhen(enrich.last_tick_iso))}</dd></div>` +
             '<div><dt>Last error</dt><dd>' +
             (enrich.last_error ? escapeHtml(String(enrich.last_error)) : 'none') + '</dd></div>' +
