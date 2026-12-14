@@ -123,10 +123,13 @@ func resolveVSCode(ctx context.Context, name string, client *http.Client) (resol
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json;api-version=3.0-preview.1")
 	resp, err := client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
-		}
+	if err != nil {
+		srcMarkError("vscode_marketplace", err)
+		return resolved{}, false
+	}
+	if resp.StatusCode != http.StatusOK {
+		srcMarkError("vscode_marketplace", fmt.Sprintf("HTTP %d", resp.StatusCode))
+		resp.Body.Close()
 		return resolved{}, false
 	}
 	defer resp.Body.Close()
@@ -144,8 +147,13 @@ func resolveVSCode(ctx context.Context, name string, client *http.Client) (resol
 		} `json:"results"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		srcMarkError("vscode_marketplace", "invalid JSON response")
 		return resolved{}, false
 	}
+	// A parseable 200 proves the source is healthy, whatever this item
+	// resolved to: an empty result set or a publisher mismatch is an item-level
+	// miss, not a source failure (V3 health convention).
+	srcMarkOK("vscode_marketplace")
 	if len(payload.Results) == 0 || len(payload.Results[0].Extensions) == 0 {
 		return resolved{}, false
 	}
@@ -194,21 +202,28 @@ func fetchHomebrewFormula(ctx context.Context, token string, client *http.Client
 		return resolved{}, false
 	}
 	resp, err := client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
-		}
+	if err != nil {
+		srcMarkError("homebrew_formula", err)
 		return resolved{}, false
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return resolved{}, false // definitive miss: source up, formula absent
+	}
+	if resp.StatusCode != http.StatusOK {
+		srcMarkError("homebrew_formula", fmt.Sprintf("HTTP %d", resp.StatusCode))
+		return resolved{}, false
+	}
 	var payload struct {
 		Desc     string `json:"desc"`
 		Homepage string `json:"homepage"`
 		License  any    `json:"license"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		srcMarkError("homebrew_formula", "invalid JSON response")
 		return resolved{}, false
 	}
+	srcMarkOK("homebrew_formula")
 	if payload.Desc == "" && payload.Homepage == "" {
 		return resolved{}, false
 	}
@@ -266,6 +281,7 @@ func caskIndexFor(ctx context.Context, client *http.Client) (map[string]caskEntr
 	if err != nil {
 		data, err = downloadCaskIndex(ctx, client)
 		if err != nil {
+			srcMarkError("homebrew_cask", err)
 			return nil, err
 		}
 		if werr := workerutil.AtomicWriteFile(path, data, ".cask."); werr != nil {
@@ -280,8 +296,13 @@ func caskIndexFor(ctx context.Context, client *http.Client) (map[string]caskEntr
 		Homepage string   `json:"homepage"`
 	}
 	if err := json.Unmarshal(data, &entries); err != nil {
+		srcMarkError("homebrew_cask", fmt.Errorf("parse cask index: %w", err))
 		return nil, fmt.Errorf("parse cask index: %w", err)
 	}
+	// The index is available — a fresh cache hit or a successful download both
+	// prove this source is contributing, so a cached source is not stuck at
+	// "unknown" between refreshes (V3). A failed refresh above is what marks it.
+	srcMarkOK("homebrew_cask")
 	idx := make(map[string]caskEntry, len(entries)*2)
 	for _, e := range entries {
 		if e.Token == "" || (e.Desc == "" && e.Homepage == "") {

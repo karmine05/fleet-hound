@@ -291,6 +291,7 @@ type statusFile struct {
 	LastTickISO           any   `json:"last_tick_iso"`
 	ItemsCategorizedTotal int64 `json:"items_categorized_total"`
 	LastError             any   `json:"last_error"`
+	Sources               any   `json:"sources,omitempty"` // V3 per-source health snapshot
 }
 
 // sharedStatus is _SharedStatus: in-process state mirrored to the status file
@@ -303,6 +304,9 @@ type sharedStatus struct {
 
 func newSharedStatus(path string, enabled bool) *sharedStatus {
 	prior := workerutil.ReadJSONMap(path)
+	// V3: seed the source-health tracker from the previous status file so a
+	// redeploy does not make a dead source look fresh (health survives restart).
+	srcRestore(prior["sources"])
 	// Deliberately not flushed here: only the leader writes, so non-leaders
 	// never trample the leader's running=true.
 	return &sharedStatus{path: path, st: statusFile{
@@ -314,6 +318,9 @@ func newSharedStatus(path string, enabled bool) *sharedStatus {
 }
 
 func (s *sharedStatus) flushLocked() {
+	// V3: every flush carries the current per-source health snapshot, so the
+	// status endpoint always reports how each enrichment source is doing.
+	s.st.Sources = srcSnapshot()
 	if err := workerutil.AtomicWriteJSON(s.path, s.st, ".enricher."); err != nil {
 		slog.Warn("enricher: status flush failed", "err", err)
 	}
@@ -568,8 +575,8 @@ func pyInt(v any) int64 {
 }
 
 // ReadStatus replaces read_status(path): {"enabled","running",
-// "last_tick_iso","items_categorized_total","last_error"} with defaults
-// when the file is missing.
+// "last_tick_iso","items_categorized_total","last_error","sources"} with
+// defaults when the file is missing.
 func ReadStatus(statusPath string) map[string]any {
 	d := workerutil.ReadJSONMap(statusPath)
 	return map[string]any{
@@ -579,6 +586,7 @@ func ReadStatus(statusPath string) map[string]any {
 		"last_tick_iso":           d["last_tick_iso"],
 		"items_categorized_total": pyInt(d["items_categorized_total"]),
 		"last_error":              d["last_error"],
+		"sources":                 d["sources"],
 	}
 }
 

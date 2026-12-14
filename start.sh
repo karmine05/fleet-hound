@@ -200,6 +200,28 @@ if [[ -n "${WEBVIZ_API_TOKEN_VAL}" ]]; then
     ok "Stack reachable"
 fi
 
+# --- V2 drift canary (post-deploy) ------------------------------------------
+# docs/enrichment-scope.md §5 V2: re-sample enriched nodes, re-query their live
+# identity source, and report identity drift WITHOUT rewriting. Non-blocking —
+# a mismatch is an operator alert (the canary exits non-zero), never a reason to
+# tear down a healthy stack. Set DRIFT_CANARY_SKIP=1 to skip; DRIFT_SAMPLE to
+# size the sample. Weekly cron uses the same command:
+#   docker compose exec -T webviz fleethound categorize --verify-drift
+if [[ "${DRIFT_CANARY_SKIP:-0}" != "1" ]]; then
+    echo
+    info "Running V2 drift canary post-deploy (DRIFT_CANARY_SKIP=1 to skip)..."
+    canary_rc=0
+    canary_out="$("${DOCKER_COMPOSE[@]}" exec -T webviz fleethound categorize \
+        --verify-drift --drift-sample "${DRIFT_SAMPLE:-40}" 2>&1)" || canary_rc=$?
+    # Surface the summary plus any drift/unverifiable findings; keep the rest quiet.
+    printf '%s\n' "${canary_out}" | grep -E "drift canary finished|identity mismatch|unverifiable" || true
+    if [[ ${canary_rc} -eq 0 ]]; then
+        ok "Drift canary: no identity drift"
+    else
+        warn "Drift canary: identity drift detected — review the lines above; nothing was rewritten."
+    fi
+fi
+
 # --- Optional: one ETL pass inside the container ---------------------------
 if [[ $# -gt 0 ]]; then
     echo

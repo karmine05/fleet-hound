@@ -69,6 +69,7 @@ func wingetIndexFor(ctx context.Context, client *http.Client) (map[string]winget
 	if err != nil {
 		data, err = downloadWingetIndex(ctx, client)
 		if err != nil {
+			srcMarkError("winget", err)
 			return nil, err
 		}
 		if werr := workerutil.AtomicWriteFile(path, data, ".winget."); werr != nil {
@@ -78,8 +79,12 @@ func wingetIndexFor(ctx context.Context, client *http.Client) (map[string]winget
 	}
 	idx, err := buildWingetIndex(data)
 	if err != nil {
+		srcMarkError("winget", err)
 		return nil, err
 	}
+	// Index available (fresh cache hit or successful download): the source is
+	// contributing, so it is not stuck at "unknown" between refreshes (V3).
+	srcMarkOK("winget")
 	wingetIndex = idx
 	return idx, nil
 }

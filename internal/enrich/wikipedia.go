@@ -265,6 +265,7 @@ func wikiSummary(ctx context.Context, name string, client *http.Client) (result,
 	resp, err := client.Do(req)
 	if err != nil {
 		slog.Warn("wikipedia transient error", "name", name, "err", err)
+		srcMarkError("wikipedia", err)
 		return resultTransient, nil, ""
 	}
 	defer resp.Body.Close()
@@ -275,10 +276,12 @@ func wikiSummary(ctx context.Context, name string, client *http.Client) (result,
 	case resp.StatusCode == http.StatusTooManyRequests:
 		wait := retryAfterSeconds(resp.Header.Get("Retry-After"))
 		slog.Warn(fmt.Sprintf("rate limited by wikipedia; waiting %ds", wait))
+		srcMarkError("wikipedia", "rate limited")
 		// Capped wait; unlike python it also ends on ctx cancellation.
 		sleepCtx(ctx, time.Duration(wait)*time.Second)
 		return resultTransient, nil, ""
 	case resp.StatusCode >= 500:
+		srcMarkError("wikipedia", fmt.Sprintf("HTTP %d", resp.StatusCode))
 		return resultTransient, nil, ""
 	case resp.StatusCode != http.StatusOK:
 		return resultMiss, nil, "" // other 4xx won't improve with retry
@@ -287,8 +290,13 @@ func wikiSummary(ctx context.Context, name string, client *http.Client) (result,
 	var data map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil || data == nil {
 		// Bad JSON, truncated body, or a non-object payload.
+		srcMarkError("wikipedia", "invalid JSON response")
 		return resultTransient, nil, ""
 	}
+	// A parseable 200 proves the source is healthy whatever this title turned
+	// out to be: disambiguation, empty or non-software articles are item-level
+	// misses, not a source failure (V3 health convention).
+	srcMarkOK("wikipedia")
 	if s, _ := data["type"].(string); s == "disambiguation" {
 		return resultMiss, nil, ""
 	}

@@ -5918,9 +5918,64 @@ async function refreshEnricherStatus() {
         } else {
             errRow.hidden = true;
         }
+        renderEnricherSourceHealth(s.source_health);
     } catch (_e) {
         pill.hidden = true;
     }
+}
+
+// V3 source health: a dead source must read as "down", never as missing data.
+// The API derives status + age fresh per request; this just paints them.
+const _ENRICHER_SOURCE_NAMES = {
+    vscode_marketplace: 'VS Code Marketplace',
+    homebrew_formula: 'Homebrew formula',
+    homebrew_cask: 'Homebrew cask',
+    winget: 'winget',
+    wikipedia: 'Wikipedia',
+};
+
+function _formatSourceAge(seconds) {
+    if (seconds === null || seconds === undefined) return 'never fetched';
+    const s = Number(seconds);
+    if (!Number.isFinite(s) || s < 0) return '';
+    if (s < 90) return `${Math.round(s)}s ago`;
+    if (s < 5400) return `${Math.round(s / 60)}m ago`;
+    if (s < 172800) return `${Math.round(s / 3600)}h ago`;
+    return `${Math.round(s / 86400)}d ago`;
+}
+
+function renderEnricherSourceHealth(sh) {
+    const list = document.getElementById('enricher-sources-list');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!sh || typeof sh !== 'object') return;
+    // Render in the canonical order the API reports (object key order is the
+    // insertion order from SourceHealthView, which follows observedSources).
+    Object.keys(sh).forEach((key) => {
+        const info = sh[key] || {};
+        const status = ['ok', 'degraded', 'down', 'unknown'].includes(info.status) ? info.status : 'unknown';
+        const row = document.createElement('div');
+        row.className = `enricher-source-row is-${status}`;
+        const dot = document.createElement('span');
+        dot.className = `enricher-source-dot is-${status}`;
+        const name = document.createElement('span');
+        name.className = 'enricher-source-name';
+        name.textContent = _ENRICHER_SOURCE_NAMES[key] || key;
+        const meta = document.createElement('span');
+        meta.className = 'enricher-source-meta';
+        if (status === 'down' || status === 'degraded') {
+            meta.textContent = info.last_error ? String(info.last_error) : status;
+            meta.title = meta.textContent;
+        } else if (status === 'ok') {
+            meta.textContent = _formatSourceAge(info.age_seconds);
+        } else {
+            meta.textContent = 'not seen yet';
+        }
+        row.appendChild(dot);
+        row.appendChild(name);
+        row.appendChild(meta);
+        list.appendChild(row);
+    });
 }
 
 function _wireEnricherUI() {

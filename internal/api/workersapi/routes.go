@@ -92,6 +92,9 @@ func (rt *routes) enricherStatus(w http.ResponseWriter, r *http.Request) {
 			snap["queue_ready"] = st.Ready
 		}
 	}
+	// V3: derive each source's status + age fresh at request time (the status
+	// file is only flushed every tick, so freezing age there would go stale).
+	snap["source_health"] = enrich.SourceHealthView(snap["sources"])
 	httpx.WriteJSON(w, http.StatusOK, snap)
 }
 

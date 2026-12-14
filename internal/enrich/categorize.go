@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"net/http"
 	"os"
 	"sort"
@@ -318,6 +319,10 @@ func CategorizeMain(ctx context.Context, args []string) int {
 		"Resolve a vendor for AI-classified software that lacks one via the source resolver chain (additive; never overwrites)")
 	scoreRisk := fs.Bool("score-risk", false,
 		"Score every real-app Software node (capability x trust x exposure x rarity) and persist risk_score/risk_band/risk_signals_json; skips OS plumbing")
+	verifyDrift := fs.Bool("verify-drift", false,
+		"V2 drift canary: re-sample enriched nodes, re-query their identity source, and report identity mismatches WITHOUT rewriting; exits 1 when any mismatch is found (schedule weekly and after every deploy)")
+	driftSample := fs.Int("drift-sample", 40,
+		"Number of nodes to re-sample for --verify-drift (default 40; 0 = all identity-bearing nodes)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -341,6 +346,13 @@ func CategorizeMain(ctx context.Context, args []string) int {
 	if *scoreRisk {
 		if err := ScoreRiskBackfill(ctx, *uri); err != nil {
 			slog.Error("risk scoring failed", "err", err)
+			return 1
+		}
+		return 0
+	}
+	if *verifyDrift {
+		if err := VerifyDrift(ctx, *uri, *driftSample); err != nil {
+			slog.Error("drift canary", "err", err)
 			return 1
 		}
 		return 0
@@ -538,4 +550,135 @@ func ScoreRiskBackfill(ctx context.Context, memgraphURI string) error {
 	slog.Info(fmt.Sprintf("risk scoring finished fleet_hosts=%d software=%d real_apps=%d scored=%d",
 		fleetHosts, len(metaRows), len(targets), updated))
 	return nil
+}
+
+// VerifyDrift is the V2 drift canary (docs/enrichment-scope.md §5 V2): it
+// re-samples enriched nodes, re-queries the live identity source that produced
+// each one, and reports where the source now disagrees with the persisted
+// identity. It NEVER rewrites anything — a mismatch pages the operator through
+// the non-zero exit code for a human decision, because a vendor that rebranded
+// and a mis-identified node look identical from here, and silently rewriting
+// would destroy the very evidence the canary exists to surface.
+//
+// Schedule it weekly and after every deploy (the exit code is the alert hook).
+func VerifyDrift(ctx context.Context, memgraphURI string, sample int) error {
+	slog.Info("drift canary: connecting to memgraph", "uri", memgraphURI)
+	user, pwd := memgraphAuth()
+	db := graphdb.New(memgraphURI, user, pwd, graphdb.WithInitRetry(1, 0))
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		db.Close(cctx)
+	}()
+	if _, err := db.Driver(ctx); err != nil {
+		slog.Error("could not connect to memgraph", "err", err)
+		return nil
+	}
+
+	rows, err := db.Query(ctx, `
+		MATCH (s:Software)
+		WHERE s.categorization_source IN ['vscode_marketplace', 'homebrew_formula', 'homebrew_cask', 'winget']
+		  AND (coalesce(s.vendor, '') <> '' OR coalesce(s.homepage, '') <> '')
+		RETURN s.name AS name, s.categorization_source AS source,
+		       coalesce(s.vendor, '') AS vendor, coalesce(s.homepage, '') AS homepage
+	`, nil)
+	if err != nil {
+		return fmt.Errorf("drift canary read: %w", err)
+	}
+
+	type candidate struct{ name, source, vendor, homepage string }
+	pool := make([]candidate, 0, len(rows))
+	for _, r := range rows {
+		name := graphdb.AsString(r["name"])
+		if name == "" {
+			continue
+		}
+		pool = append(pool, candidate{
+			name: name, source: graphdb.AsString(r["source"]),
+			vendor: graphdb.AsString(r["vendor"]), homepage: graphdb.AsString(r["homepage"]),
+		})
+	}
+
+	// Random sample so a weekly run rotates coverage instead of re-checking the
+	// same first N every time. The candidate set is small (identity-bearing
+	// nodes), so a Go-side shuffle avoids depending on a Cypher rand().
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	rng.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+	if sample > 0 && sample < len(pool) {
+		pool = pool[:sample]
+	}
+
+	client := newHTTPClient()
+	deadline := time.Now().Add(5 * time.Minute)
+	var mismatches, unverifiable, checked int
+	for _, c := range pool {
+		if err := ctx.Err(); err != nil {
+			slog.Warn("drift canary: cancelled", "checked", checked)
+			break
+		}
+		if time.Now().After(deadline) {
+			// A down source would otherwise burn the 10s client timeout per
+			// node; stop and report what was checked rather than run for ever.
+			slog.Warn("drift canary: deadline reached, stopping early",
+				"checked", checked, "of", len(pool))
+			break
+		}
+		checked++
+		res, ok := requeryIdentity(ctx, c.source, c.name, client)
+		if !ok {
+			// The source no longer resolves this node (package removed) or is
+			// unreachable: the identity can no longer be confirmed. That is a
+			// staleness/health signal, not proven drift — reported, never a
+			// fail on its own (source health is V3's job).
+			unverifiable++
+			slog.Info("drift canary: unverifiable", "name", c.name, "source", c.source)
+			sleepCtx(ctx, 120*time.Millisecond)
+			continue
+		}
+		vendorLive := strings.TrimSpace(res.meta.vendor)
+		homeLive := strings.TrimSpace(res.meta.homepage)
+		vendorDrift := c.vendor != "" && vendorLive != "" && !strings.EqualFold(c.vendor, vendorLive)
+		homeDrift := c.homepage != "" && homeLive != "" && c.homepage != homeLive
+		if vendorDrift || homeDrift {
+			mismatches++
+			slog.Warn("drift canary: identity mismatch",
+				"name", c.name, "source", c.source,
+				"vendor_persisted", c.vendor, "vendor_live", vendorLive,
+				"homepage_persisted", c.homepage, "homepage_live", homeLive)
+		}
+		sleepCtx(ctx, 120*time.Millisecond)
+	}
+
+	slog.Info(fmt.Sprintf("drift canary finished sampled=%d mismatches=%d unverifiable=%d pool=%d",
+		checked, mismatches, unverifiable, len(rows)))
+	if mismatches > 0 {
+		return fmt.Errorf("%d identity mismatch(es) — review before the next enrichment cycle", mismatches)
+	}
+	return nil
+}
+
+// requeryIdentity re-runs the resolver that originally enriched a node so the
+// canary compares like with like, trying the same name variants the enricher
+// tries (a node may have been resolved via a noise-stripped variant).
+func requeryIdentity(ctx context.Context, source, name string, client *http.Client) (resolved, bool) {
+	for _, n := range nameVariants(name) {
+		var res resolved
+		var ok bool
+		switch source {
+		case "vscode_marketplace":
+			res, ok = resolveVSCode(ctx, n, client)
+		case "homebrew_formula":
+			res, ok = resolveHomebrewFormula(ctx, n, client)
+		case "homebrew_cask":
+			res, ok = resolveCask(ctx, n, client)
+		case "winget":
+			res, ok = resolveWinget(ctx, n, client)
+		default:
+			return resolved{}, false
+		}
+		if ok {
+			return res, true
+		}
+	}
+	return resolved{}, false
 }

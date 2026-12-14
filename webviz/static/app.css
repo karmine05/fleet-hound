@@ -1091,6 +1091,24 @@ textarea {
 }
 .enricher-popover-row.enricher-error { color: var(--danger, #ef4444); }
 .enricher-popover .btn { margin-top: 6px; width: 100%; }
+.enricher-sources { margin: 8px 0; padding-top: 8px; border-top: 1px solid var(--border, var(--text-tertiary)); }
+.enricher-sources-title {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--text-tertiary); margin-bottom: 6px;
+}
+.enricher-source-row {
+    display: flex; align-items: center; gap: 8px;
+    margin-bottom: 4px; font-size: 12px;
+}
+.enricher-source-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.enricher-source-dot.is-ok { background: var(--success, #22c55e); }
+.enricher-source-dot.is-degraded { background: var(--warning, #f59e0b); }
+.enricher-source-dot.is-down { background: var(--danger, #ef4444); }
+.enricher-source-dot.is-unknown { background: var(--text-tertiary, #6b7280); }
+.enricher-source-name { flex: 1 1 auto; color: var(--text-secondary, var(--text-tertiary)); }
+.enricher-source-meta { color: var(--text-tertiary); font-size: 11px; text-align: right; }
+.enricher-source-row.is-down .enricher-source-meta,
+.enricher-source-row.is-degraded .enricher-source-meta { color: var(--danger, #ef4444); }
 
 /* Changes tab */
 .changes-layout {
