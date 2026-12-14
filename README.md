@@ -394,7 +394,7 @@ fleet-hound/
 ├── config/                  # bind mount: state, snapshots, whitelist, logs
 └── assets/                  # README screenshots
 
-Local-only (git-ignored): `*_test.go` unit tests, `tests/` and `webviz/static/ping.html`
+Local-only (git-ignored): `*_test.go` unit tests and `webviz/static/ping.html`
 debug page — they never ship to GitHub.
 ```
 

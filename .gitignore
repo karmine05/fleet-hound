@@ -74,7 +74,6 @@ config/*
 !config/extension_threat_feeds.json
 
 # Test suite + debug pages stay local; they never ship to GitHub.
-tests/
 webviz/static/ping.html
 **/*_test.go
 
