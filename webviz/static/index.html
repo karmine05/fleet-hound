@@ -116,6 +116,9 @@
                 </div>
                 <button class="btn btn-primary btn-sm" id="enricher-run-now-btn" type="button">Run now</button>
             </div>
+            <button id="posture-report-btn" class="btn btn-ghost btn-sm" type="button"
+                    data-bind-click="b45" aria-label="Fleet posture report"
+                    title="Fleet posture report — printable ops summary">Report</button>
             <button id="cmdk-open" class="cmdk-trigger" type="button"
                     aria-label="Open command palette" title="Command palette">
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
@@ -880,6 +883,23 @@
                 <button class="btn btn-secondary" data-bind-click="b40">Cancel</button>
                 <button class="btn btn-primary" data-bind-click="b41">Save</button>
             </div>
+        </div>
+    </div>
+
+    <!-- Fleet Posture Report: printable ops summary aggregated client-side
+         from existing read-only endpoints (no new backend surface).
+         Populated by openPostureReport(); print scoped by body.posture-open. -->
+    <div id="posture-overlay" class="modal-overlay posture-overlay" data-bind-click="b46">
+        <div class="modal-panel posture-panel" data-bind-click="b47">
+            <div class="modal-header">
+                <h2>Fleet Posture Report</h2>
+                <div class="posture-header-actions">
+                    <button id="posture-print-btn" class="btn btn-secondary btn-sm" type="button"
+                            data-bind-click="b48" title="Print this report">Print</button>
+                    <button class="modal-close" data-bind-click="b49" aria-label="Close report">&times;</button>
+                </div>
+            </div>
+            <div id="posture-body" class="posture-body" aria-live="polite"></div>
         </div>
     </div>
 

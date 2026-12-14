@@ -4905,3 +4905,51 @@ html.theme-fade .modal-panel {
     color: var(--text-tertiary);
     background: var(--bg-tertiary);
 }
+
+/* ---- Fleet Posture Report ---- */
+.posture-panel { max-width: 760px; width: 100%; max-height: 85vh; overflow-y: auto; }
+.posture-header-actions { display: flex; align-items: center; gap: var(--space-2); }
+.posture-body { color: var(--text-primary); font-size: var(--text-sm); }
+.posture-note { color: var(--text-secondary); font-size: var(--text-xs); margin: 0 0 var(--space-3); }
+.posture-section { margin-bottom: var(--space-5); }
+.posture-section h3 { margin: 0 0 var(--space-2); font-size: var(--text-base); }
+.posture-section h4 { margin: var(--space-3) 0 var(--space-2); font-size: var(--text-sm); color: var(--text-secondary); }
+.posture-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--space-2) var(--space-4); margin: 0; }
+.posture-grid dt { color: var(--text-secondary); font-size: var(--text-xs); }
+.posture-grid dd { margin: 0; font-weight: 600; }
+.posture-table { width: 100%; border-collapse: collapse; font-size: var(--text-xs); }
+.posture-table th, .posture-table td { text-align: left; padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); }
+.posture-table th { color: var(--text-secondary); font-weight: 600; }
+.posture-table .num { text-align: right; }
+
+/* Print: only the open report reaches paper. Scoped by body.posture-open
+   (set while the overlay is visible) so printing without the report open
+   behaves like ordinary page printing, not a blank sheet. */
+@media print {
+    body.posture-open > *:not(#posture-overlay) { display: none !important; }
+    #posture-overlay.posture-overlay {
+        position: static !important;
+        display: block !important;
+        background: none !important;
+        padding: 0 !important;
+        z-index: auto !important;
+    }
+    #posture-overlay .modal-panel {
+        max-width: none !important;
+        max-height: none !important;
+        overflow: visible !important;
+        box-shadow: none !important;
+        border: none !important;
+        background: #fff !important;
+        color: #000 !important;
+        padding: 0 !important;
+    }
+    #posture-overlay .posture-header-actions { display: none !important; }
+    #posture-body { color: #000 !important; }
+    #posture-body .posture-note,
+    #posture-body .posture-grid dt,
+    #posture-body .posture-section h4,
+    #posture-body .posture-table th { color: #333 !important; }
+    #posture-body .posture-table th,
+    #posture-body .posture-table td { border-bottom: 1px solid #999 !important; }
+}

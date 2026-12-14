@@ -2256,6 +2256,146 @@ function saveExclusionSettings() {
     showStatus(`Saved ${customExclusions.length} custom exclusions`);
 }
 
+// ---- Fleet Posture Report (printable ops summary) ----
+// Aggregates existing read-only endpoints client-side; no new backend
+// surface. Failed fetches render "unavailable", never a fake zero.
+// Plain fetch (not the overview IIFE's cached getJSON, which is out of
+// scope here): the window.fetch wrapper attaches the API token, and a
+// report should always show fresh numbers.
+
+async function postureFetch(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+}
+
+async function openPostureReport() {
+    const overlay = document.getElementById('posture-overlay');
+    const body = document.getElementById('posture-body');
+    overlay.classList.add('visible');
+    // Print CSS keys off this class so a stray Ctrl+P without the report
+    // open behaves like ordinary printing instead of a blank page.
+    document.body.classList.add('posture-open');
+    body.innerHTML = '<p class="posture-note">Gathering fleet posture…</p>';
+    const [metaR, shadowR, oodaR, enrichR] = await Promise.allSettled([
+        postureFetch('/api/meta'),
+        postureFetch('/api/shadow-it?team=all&risk=all'),
+        postureFetch('/api/ooda/status'),
+        postureFetch('/api/enricher/status'),
+    ]);
+    body.innerHTML = renderPostureReport(
+        metaR.status === 'fulfilled' ? metaR.value : null,
+        shadowR.status === 'fulfilled' ? shadowR.value : null,
+        oodaR.status === 'fulfilled' ? oodaR.value : null,
+        enrichR.status === 'fulfilled' ? enrichR.value : null);
+}
+
+function closePostureReport() {
+    document.getElementById('posture-overlay').classList.remove('visible');
+    document.body.classList.remove('posture-open');
+}
+
+function postureNum(v) {
+    return (typeof v === 'number' && isFinite(v)) ? v.toLocaleString() : '—';
+}
+
+function postureWhen(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
+}
+
+function postureUnavailable(label) {
+    return `<section class="posture-section"><h3>${escapeHtml(label)}</h3>` +
+        '<p class="posture-note">unavailable — endpoint did not respond</p></section>';
+}
+
+function renderPostureReport(meta, shadow, ooda, enrich) {
+    const parts = [];
+    parts.push(`<p class="posture-note">Generated ${escapeHtml(new Date().toLocaleString())}` +
+        ' · point-in-time snapshot; reopen to refresh.</p>');
+
+    // ---- Fleet scale ----
+    if (meta && typeof meta.hosts === 'number') {
+        parts.push('<section class="posture-section"><h3>Fleet scale</h3><dl class="posture-grid">' +
+            `<div><dt>Hosts</dt><dd>${postureNum(meta.hosts)}</dd></div>` +
+            `<div><dt>Identities</dt><dd>${postureNum(meta.users)}</dd></div>` +
+            `<div><dt>Software titles</dt><dd>${postureNum(meta.software)}</dd></div>` +
+            '</dl></section>');
+    } else {
+        parts.push(postureUnavailable('Fleet scale'));
+    }
+
+    // ---- Shadow IT posture ----
+    if (shadow && shadow.summary) {
+        const s = shadow.summary;
+        const items = Array.isArray(shadow.detections) ? shadow.detections : [];
+        const top = items.slice().sort((a, b) => (b.host_count || 0) - (a.host_count || 0)).slice(0, 8);
+        let rows = '';
+        for (const t of top) {
+            rows += '<tr>' +
+                `<td>${escapeHtml(t.display_name)}</td>` +
+                `<td>${escapeHtml(t.detection_type)}</td>` +
+                `<td class="num">${postureNum(t.host_count)}</td>` +
+                `<td>${escapeHtml(t.risk_level || '—')}</td></tr>`;
+        }
+        parts.push('<section class="posture-section"><h3>Shadow IT</h3><dl class="posture-grid">' +
+            `<div><dt>Detections</dt><dd>${postureNum(s.total_detections)}</dd></div>` +
+            `<div><dt>High risk</dt><dd>${postureNum(s.high_risk)}</dd></div>` +
+            `<div><dt>Medium risk</dt><dd>${postureNum(s.medium_risk)}</dd></div>` +
+            `<div><dt>Low risk</dt><dd>${postureNum(s.low_risk)}</dd></div>` +
+            `<div><dt>Affected hosts</dt><dd>${postureNum(s.affected_hosts)}</dd></div>` +
+            `<div><dt>Affected users</dt><dd>${postureNum(s.affected_users)}</dd></div>` +
+            '</dl>' +
+            (rows ? '<h4>Widest exposures</h4><table class="posture-table"><thead><tr>' +
+                '<th>Finding</th><th>Type</th><th class="num">Hosts</th><th>Risk</th>' +
+                '</tr></thead><tbody>' + rows + '</tbody></table>' : '') +
+            '</section>');
+    } else {
+        parts.push(postureUnavailable('Shadow IT'));
+    }
+
+    // ---- Autonomy (OODA loop) ----
+    if (ooda) {
+        const lc = ooda.last_cycle || {};
+        const fs = lc.findings_summary || {};
+        parts.push('<section class="posture-section"><h3>Autonomy</h3><dl class="posture-grid">' +
+            `<div><dt>OODA loop</dt><dd>${ooda.enabled ? 'enabled' : 'disabled'}</dd></div>` +
+            `<div><dt>Cadence</dt><dd>${postureNum(ooda.interval_sec)}s` +
+            (ooda.full_scan_every ? ` · full scan every ${postureNum(ooda.full_scan_every)}` : '') +
+            '</dd></div>' +
+            `<div><dt>Last cycle</dt><dd>${lc.cycle_id != null ? '#' + postureNum(lc.cycle_id) : '—'}` +
+            ` · ${escapeHtml(postureWhen(lc.finished_iso))}</dd></div>` +
+            '<div><dt>Last cycle result</dt><dd>' +
+            (lc.error ? 'error: ' + escapeHtml(String(lc.error)) : 'ok') + '</dd></div>' +
+            `<div><dt>Cycles total / failed</dt><dd>${postureNum(ooda.cycles_total)} / ${postureNum(ooda.cycles_failed)}</dd></div>` +
+            `<div><dt>Shadow-IT stamped</dt><dd>${postureNum(fs.shadow_it_count)}</dd></div>` +
+            `<div><dt>Uncategorized software</dt><dd>${postureNum(fs.uncategorized)}</dd></div>` +
+            '</dl></section>');
+    } else {
+        parts.push(postureUnavailable('Autonomy'));
+    }
+
+    // ---- Enrichment coverage ----
+    if (enrich) {
+        const cat = enrich.categorized_live || 0;
+        const total = enrich.software_total || (meta && meta.software) || 0;
+        const pct = total > 0 ? Math.round((cat / total) * 1000) / 10 : null;
+        parts.push('<section class="posture-section"><h3>Enrichment coverage</h3><dl class="posture-grid">' +
+            `<div><dt>Categorized</dt><dd>${postureNum(cat)} / ${postureNum(total)}` +
+            (pct != null ? ` (${pct}%)` : '') + '</dd></div>' +
+            `<div><dt>Queue remaining</dt><dd>${postureNum(enrich.queue_remaining)}</dd></div>` +
+            `<div><dt>Last tick</dt><dd>${escapeHtml(postureWhen(enrich.last_tick_iso))}</dd></div>` +
+            '<div><dt>Last error</dt><dd>' +
+            (enrich.last_error ? escapeHtml(String(enrich.last_error)) : 'none') + '</dd></div>' +
+            '</dl></section>');
+    } else {
+        parts.push(postureUnavailable('Enrichment coverage'));
+    }
+
+    return parts.join('');
+}
+
 function loadExclusionSettings() {
     // Storage can be blocked entirely (Safari "block all cookies",
     // private windows, enterprise policy). A throw here would abort
@@ -8921,6 +9061,11 @@ function _initGraphLayoutMode() {
     bind('click', 'b42', function (event) { closeExtensionDetails(event); });
     bind('click', 'b43', function (event) { event.stopPropagation(); });
     bind('click', 'b44', function (event) { closeExtensionDetails(); });
+    bind('click', 'b45', function (event) { openPostureReport(); });
+    bind('click', 'b46', function (event) { closePostureReport(); });
+    bind('click', 'b47', function (event) { event.stopPropagation(); });
+    bind('click', 'b48', function (event) { window.print(); });
+    bind('click', 'b49', function (event) { closePostureReport(); });
 })();
 
 
