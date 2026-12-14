@@ -409,6 +409,18 @@ var windowsSystemMarkerRE = pyRegexp("(?i)", `(\b2013\b|\bmui\b|service pack|\bk
 // must not consume enrich attempts or shadow-IT slots.
 var windowsUpdateRE = pyRegexp("(?i)", `^(security update|update) for .*\((kb[0-9]+)`)
 
+// Windows first-party component IDs and shipped services (census of the Dec
+// 2026 candidate pool: microsoft.creddialoghost, windows.shellexperiencehost,
+// wmpnetwk.exe, qemu-ga.exe, gspawn-win64-helper.exe, iediagcmd.exe …) are OS
+// plumbing — ~46 candidate slots that would otherwise burn cooldown attempts
+// on names no resolver or Wikipedia article will ever match. Deliberately
+// narrow: the microsoft/windows branch requires an immediate . _ or -
+// separator, so spaced product installs ("microsoft office …") are never
+// caught by this pattern (existing rules own those); docker-* helpers and
+// single-token microsoftwindows* IDs are left in the pool pending review.
+var windowsComponentRE = pyRegexp("(?i)",
+	`^((microsoft|windows)[._-]|wmp[a-z]*|qemu-ga|virtiofs|vdagent|netkvm|gspawn-win|ie(diagcmd|diangcmd|instal|lowutil))`)
+
 // isOSPlumbingName is the conservative junk separation from §6: Apple-shipped
 // panes/services on the `apps` source, Windows plumbing families on
 // `programs`. Gated by source so a real app on another feed is never hidden;
@@ -435,7 +447,8 @@ func isOSPlumbingName(nm string, sources []string) bool {
 		}
 	}
 	if hasPrograms {
-		return windowsSystemNameRE.MatchString(nm) || windowsSystemMarkerRE.MatchString(nm)
+		return windowsSystemNameRE.MatchString(nm) || windowsSystemMarkerRE.MatchString(nm) ||
+			windowsComponentRE.MatchString(nm)
 	}
 	return false
 }
