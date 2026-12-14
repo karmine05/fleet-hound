@@ -5094,9 +5094,11 @@ renderGraph = function (...args) {
 // ========================================
 async function loadSnapshots() {
     try {
-        // Recent history only: the picker and timeline never show more,
-        // and the endpoint returns every snapshot otherwise.
-        const r = await fetch('/api/snapshots?limit=60');
+        // Full retention window: the timeline renders one bar per snapshot and
+        // the track scrolls horizontally (overflow-x), so the Changes tab
+        // follows whatever SNAPSHOT_RETAIN_DAYS keeps. The endpoint only caps
+        // (at 500) when ?limit= is passed, so no param is how we get all of them.
+        const r = await fetch('/api/snapshots');
         if (!r.ok) return [];
         return await r.json();
     } catch (_e) { return []; }
