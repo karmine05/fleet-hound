@@ -1004,12 +1004,13 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
         .attr("class", "node-core")
         .attr("r", nodeRadius)
         .attr("fill", d => {
-            // Risk colour mode: Shadow-IT-flagged software takes its risk
-            // colour as the fill (the flag map is the client-side A4 join);
-            // everything else falls through to the normal type palette, so a
-            // risk view reads as "flagged software glows, the fleet stays quiet".
-            if (_graphColorMode === 'risk' && d.type === 'software' && _shadowFlagMap) {
-                const risk = _shadowFlagColor(_shadowFlagMap.get(d.name));
+            // Risk colour mode: at-risk software takes its risk colour as the
+            // fill — the worst of the stored risk_band (an A4 stamp that rides
+            // the graph payload) and the live Shadow-IT detection join. Everything
+            // else falls through to the type palette, so a risk view reads as
+            // "at-risk software glows, the fleet stays quiet".
+            if (_graphColorMode === 'risk' && d.type === 'software') {
+                const risk = _shadowFlagColor(_effectiveRisk(d));
                 if (risk) return risk;
             }
             if (_graphColorMode === 'bucket' && d.type === 'software' && d.bucket) {
@@ -1263,7 +1264,7 @@ const _ENRICH_SOURCE_LABELS = {
     homebrew_cask: 'Homebrew Cask',
 };
 
-const _RISK_LABELS = { high: 'High risk', medium: 'Medium risk', low: 'Low risk' };
+const _RISK_LABELS = { critical: 'Critical risk', high: 'High risk', medium: 'Medium risk', low: 'Low risk' };
 
 // _nodeDegree counts a node's connections in the CURRENT payload — link
 // endpoints are node objects once the simulation has run, plain ids before.
@@ -1344,6 +1345,10 @@ function _renderSelectionFacts(d) {
     el.textContent = '';
     const rows = [];
     // Local context first — readable from the node + current payload, no fetch.
+    if (d.type === 'software' && d.risk_band) {
+        const band = String(d.risk_band).toLowerCase();
+        rows.push(['Stored risk', _RISK_LABELS[band] || d.risk_band, false, band]);
+    }
     if (d.type === 'software' && _shadowFlagMap) {
         const risk = _shadowFlagMap.get(d.name);
         if (risk) rows.push(['Shadow IT', _RISK_LABELS[risk] || risk, false, risk]);
@@ -4877,7 +4882,7 @@ function toggleClusters() {
     if (btn) btn.classList.toggle('active', _clustersOn);
     if (!simulation || !currentData) return;
     if (_clustersOn) {
-        _applyClusterForces(currentData);
+        _applyClusterForces();
     } else {
         _removeClusterForces();
     }
@@ -4907,10 +4912,10 @@ function _clusterLabel(key) {
     return key;
 }
 
-function _applyClusterForces(data) {
-    // Group the nodes the simulation actually renders. data.nodes also
-    // holds nodes dropped by filterDisconnected, whose stale x/y from an
-    // earlier layout drew hulls around empty space.
+function _applyClusterForces() {
+    // Group the nodes the simulation actually renders. The raw dataset
+    // also holds nodes dropped by filterDisconnected, whose stale x/y
+    // from an earlier layout drew hulls around empty space.
     const groups = new Map();
     simulation.nodes().forEach(n => {
         const k = _clusterKey(n);
@@ -5070,9 +5075,11 @@ renderGraph = function (...args) {
     _origRenderGraph(...args);
     _wireHoverCorrelation();
     if (pathfinder.active) _bindPathfinderClicks();
-    if (_clustersOn) {
-        _applyClusterForces(data);
-        if (simulation) simulation.alpha(0.4).restart();
+    // simulation stays null on renderGraph's hidden-view early return
+    // (_graphPending); the replay goes through this wrapper once it has size.
+    if (_clustersOn && simulation) {
+        _applyClusterForces();
+        simulation.alpha(0.4).restart();
     }
 };
 
@@ -8563,11 +8570,35 @@ let _hideBuiltinUsers = HOUND.store.get('hound.hideBuiltinUsers', true) !== fals
 let _shadowFlagMap = null; // software name -> 'high'|'medium'|'low'
 let _shadowFlagPromise = null;
 
+// Band → colour. Covers both detection levels (high/medium/low) and the
+// stored extintel bands (critical/high/medium/low); case-insensitive.
+const _RISK_RANK = { low: 0, medium: 1, high: 2, critical: 3 };
 function _shadowFlagColor(risk) {
-    if (risk === 'high') return 'var(--danger)';
-    if (risk === 'medium') return 'var(--warning)';
-    if (risk === 'low') return 'var(--caution)';
-    return null;
+    if (!risk) return null;
+    switch (String(risk).toLowerCase()) {
+        case 'critical':
+        case 'high': return 'var(--danger)';
+        case 'medium': return 'var(--warning)';
+        case 'low': return 'var(--caution)';
+        default: return null;
+    }
+}
+
+// Worst-of the stored risk_band (an A4 stamp that rides the graph payload)
+// and the live Shadow-IT detection flag, so a node is never under-coloured.
+function _effectiveRisk(d) {
+    if (!d || d.type !== 'software') return null;
+    let best = null;
+    let bestRank = -1;
+    const consider = (v) => {
+        if (!v) return;
+        const b = String(v).toLowerCase();
+        const r = _RISK_RANK[b];
+        if (r != null && r > bestRank) { best = b; bestRank = r; }
+    };
+    consider(d.risk_band);
+    if (_shadowFlagMap) consider(_shadowFlagMap.get(d.name));
+    return best;
 }
 
 function ensureShadowFlags() {
@@ -8611,11 +8642,13 @@ function _applyShadowFlagRings() {
     const cores = d3.selectAll('#graph .node-core');
     cores.attr('stroke', (d) => _shadowFlagStroke(d) || bg)
         .attr('stroke-width', (d) => (_shadowFlagStroke(d) ? 2.5 : 2));
-    // Risk colour mode makes the flag the fill, but the first paint may have
-    // run before this fetch resolved — recolour the flagged software now.
+    // Risk colour mode makes the fill the worst of stored band + detection
+    // flag, but the first paint may have run before this fetch resolved —
+    // recolour the at-risk software now (effective risk, so a stored band is
+    // never downgraded by a weaker detection).
     if (_graphColorMode === 'risk') {
-        cores.filter((d) => d.type === 'software' && _shadowFlagColor(_shadowFlagMap.get(d.name)))
-            .attr('fill', (d) => _shadowFlagColor(_shadowFlagMap.get(d.name)));
+        cores.filter((d) => d.type === 'software' && _shadowFlagColor(_effectiveRisk(d)))
+            .attr('fill', (d) => _shadowFlagColor(_effectiveRisk(d)));
     }
     _ensureFlagLegend();
 }

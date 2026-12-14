@@ -138,6 +138,18 @@ func addSoftwareFacts(n map[string]any, rec map[string]any) {
 	if truthy(rec["categorization_source"]) {
 		n["categorization_source"] = rec["categorization_source"]
 	}
+	// A4 stamps extworker already writes each cycle — surface them so the
+	// graph can colour by a *stored* risk_band without a second fetch.
+	// risk_score is kept even at 0 (a real score); known_bad only when set.
+	if truthy(rec["risk_band"]) {
+		n["risk_band"] = rec["risk_band"]
+	}
+	if rec["risk_score"] != nil {
+		n["risk_score"] = rec["risk_score"]
+	}
+	if truthy(rec["known_bad"]) {
+		n["known_bad"] = rec["known_bad"]
+	}
 }
 
 func hostDetails(rec map[string]any) string {
