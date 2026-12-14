@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -197,15 +199,79 @@ func writeEnriched(ctx context.Context, db *graphdb.DB, name string, cats []stri
 // key (publisher.name, formula token) and mis-resolve far less often than
 // Wikipedia title heuristics; a resolver miss falls through, preserving
 // today's behaviour.
+//
+// Fleet names carry installer noise ("greenshot 1.3.315", "veracrypt setup.exe",
+// "adobe acrobat dc (64-bit)") that exact-key resolvers and Wikipedia titles
+// never match verbatim, so the chain retries with the noise stripped. The
+// literal name always goes first: stripping is a fallback, never a rewrite.
 func lookupItem(ctx context.Context, it item, client *http.Client) (result, []string, string, enrichMeta) {
-	if cats, desc, ok := catalog.Lookup(it.name); ok {
-		return resultHit, cats, desc, enrichMeta{source: "catalog"}
+	for _, name := range nameVariants(it.name) {
+		if cats, desc, ok := catalog.Lookup(name); ok {
+			return resultHit, cats, desc, enrichMeta{source: "catalog"}
+		}
+		if r, ok := resolveBySource(ctx, withName(it, name), client); ok {
+			return resultHit, r.cats, r.desc, r.meta
+		}
 	}
-	if r, ok := resolveBySource(ctx, it, client); ok {
-		return resultHit, r.cats, r.desc, r.meta
+	var lastRes result
+	for _, name := range nameVariants(it.name) {
+		res, cats, desc := wikiSummary(ctx, name, client)
+		if res == resultHit {
+			return resultHit, cats, desc, enrichMeta{source: "wikipedia"}
+		}
+		if res == resultTransient {
+			// Backoff applies: don't spend a second lookup on a rate-limited
+			// or 5xx'd Wikipedia; retry the whole chain next cycle.
+			return res, cats, desc, enrichMeta{source: "wikipedia"}
+		}
+		lastRes = res
 	}
-	res, cats, desc := wikiSummary(ctx, it.name, client)
-	return res, cats, desc, enrichMeta{source: "wikipedia"}
+	return lastRes, nil, "", enrichMeta{source: "wikipedia"}
+}
+
+// withName returns a copy of it whose resolver lookups use name instead.
+func withName(it item, name string) item {
+	it.name = name
+	return it
+}
+
+var (
+	noiseArchRE = regexp.MustCompile(`(?i)\s*\((64-bit|32-bit|x86|x64|universal)\)\s*$`)
+	noiseVerRE  = regexp.MustCompile(`(?i)\s+(?:version\s+)?v?\d+(?:\.\d+)+(?:[-+.][\w.]+)*\s*$`)
+	noiseInstRE = regexp.MustCompile(`(?i)\s+(setup|installer|uninstall)\s*$`)
+	noiseExtRE  = regexp.MustCompile(`(?i)\.(exe|dll|msi|msu|cpl|app)\s*$`)
+)
+
+// stripNameNoise trims trailing installer/version noise so exact-key resolvers
+// get a chance: "greenshot 1.3.315" -> "greenshot", "veracrypt setup.exe" ->
+// "veracrypt", "python 3.13.15 (64-bit)" -> "python". Conservative on purpose:
+// only trailing arch parentheticals, version tails, installer words and binary
+// extensions; mid-name numbers ("visual c++ 2015-2022 redistributable") and
+// single trailing digits are left alone.
+func stripNameNoise(name string) string {
+	s := strings.TrimSpace(name)
+	for i := 0; i < 4; i++ {
+		t := s
+		t = noiseExtRE.ReplaceAllString(t, "")
+		t = noiseInstRE.ReplaceAllString(t, "")
+		t = noiseVerRE.ReplaceAllString(t, "")
+		t = noiseArchRE.ReplaceAllString(t, "")
+		t = strings.TrimSpace(t)
+		if t == s {
+			return t
+		}
+		s = t
+	}
+	return s
+}
+
+// nameVariants returns the lookup keys to try, most literal first.
+func nameVariants(name string) []string {
+	v := []string{name}
+	if s := stripNameNoise(name); s != "" && s != name {
+		v = append(v, s)
+	}
+	return v
 }
 
 // statusFile is the on-disk shape; field order matches the python dict.

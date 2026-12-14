@@ -404,11 +404,21 @@ var windowsSystemNameRE = pyRegexp("(?i)", `^(`+
 // (Office 2013 sidecars, MUI satellites, KB updates, service packs).
 var windowsSystemMarkerRE = pyRegexp("(?i)", `(\b2013\b|\bmui\b|service pack|\bkb[0-9]{6,}\b)`)
 
+// Windows Update KB packages ("security update for … (kb3039766)") are OS
+// plumbing, not software for taxonomy: they never resolve on any resolver and
+// must not consume enrich attempts or shadow-IT slots.
+var windowsUpdateRE = pyRegexp("(?i)", `^(security update|update) for .*\((kb[0-9]+)`)
+
 // isOSPlumbingName is the conservative junk separation from §6: Apple-shipped
 // panes/services on the `apps` source, Windows plumbing families on
 // `programs`. Gated by source so a real app on another feed is never hidden;
 // the known long tail stays in the candidate pool on purpose.
 func isOSPlumbingName(nm string, sources []string) bool {
+	// KB updates are Windows Update plumbing on any source label: check
+	// before the source-scoped branches so they never reach the enrich queue.
+	if windowsUpdateRE.MatchString(nm) {
+		return true
+	}
 	sset := normSources(sources)
 	hasApp, hasPrograms := false, false
 	for s := range sset {
