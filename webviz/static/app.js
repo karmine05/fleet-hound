@@ -1939,9 +1939,21 @@ const VIEWS = {
             if (typeof _blastEntitiesStale !== 'undefined' && _blastEntitiesStale) {
                 _blastEntitiesStale = false;
                 if (typeof loadBlastEntities === 'function') loadBlastEntities();
+                return;
             }
             const list = document.getElementById('blast-entity-list');
             if (list && list.children.length <= 1) loadBlastEntities();
+            // Pending pick from Graph → Blast radius: make sure the list is
+            // actually scoped to the seed's type, then pre-select it.
+            if (_blastPendingSeed && typeof loadBlastEntities === 'function') {
+                const typeSel = document.getElementById('blast-type-selector');
+                if (typeSel && typeSel.value !== _blastPendingSeed.type) {
+                    typeSel.value = _blastPendingSeed.type;
+                    loadBlastEntities();
+                } else {
+                    _applyPendingBlastSeed();
+                }
+            }
         },
     },
     software: {
@@ -2026,6 +2038,10 @@ function switchView(view) {
 let blastEntities = [];
 let blastSeedLabel = '';
 let searchTimeout;
+// Pending seed carried from Graph → "Blast radius" until loadBlastEntities
+// can pre-select it in the sidebar list (was dropped before: the diagram
+// recalculated but nothing was highlighted).
+let _blastPendingSeed = null;
 
 // Build the team + label scope params shared by both
 // loadBlastEntities and filterBlastEntities. Without this the
@@ -2056,6 +2072,12 @@ function loadBlastEntities() {
     const scopeQs = _blastScopeQS();
     scopeQs.set('type', type);
     scopeQs.set('limit', '1000');
+    // Carried pick from Graph → Blast radius: search the API for it so the
+    // server can return it even when it sits beyond the first 1000 results.
+    if (_blastPendingSeed && _blastPendingSeed.type === type) {
+        scopeQs.set('q', _blastPendingSeed.id);
+        scopeQs.set('limit', '100');
+    }
 
     const isLatest = beginRequest('blastList');
     fetch(`/api/search?${scopeQs.toString()}`)
@@ -2064,6 +2086,7 @@ function loadBlastEntities() {
             if (!isLatest()) return;
             blastEntities = data.nodes.filter(n => n.type === type);
             renderBlastList(blastEntities, true);
+            _applyPendingBlastSeed();
         })
         .catch(err => {
             console.error("Error loading entities:", err);
@@ -2106,6 +2129,28 @@ function renderBlastList(entities, autoSelect) {
         const item = listContainer.querySelectorAll('.entity-item')[entities.indexOf(starter)];
         if (item && starter) selectBlastEntity(starter, item);
     }
+}
+
+// Pre-select the entity the operator came from (Graph selection → Blast
+// radius). Called after every list render: a seed whose type matches the
+// current list wins, and the search input is NOT touched — the operator's
+// filter stays intact.
+// Pre-select the entity the operator came from (Graph selection → Blast
+// radius). Called after every list render: a seed whose type matches the
+// current list wins, and the search input is NOT touched — the operator's
+// filter stays intact.
+function _applyPendingBlastSeed() {
+    if (!_blastPendingSeed) return;
+    const seed = _blastPendingSeed;
+    const idx = blastEntities.findIndex((e) => e.type === seed.type && e.name === seed.id);
+    if (idx === -1) return;
+    const listContainer = document.getElementById('blast-entity-list');
+    const items = listContainer.querySelectorAll('.entity-item');
+    if (!items[idx]) return;
+    selectBlastEntity(blastEntities[idx], items[idx]);
+    // 1000 rows means the seed can sit far below the fold — bring it into view.
+    items[idx].scrollIntoView({ block: 'nearest' });
+    _blastPendingSeed = null;
 }
 
 function filterBlastEntities() {
@@ -2175,6 +2220,10 @@ function calculateBlastRadius(type, id, label) {
         ? `&labels=${encodeURIComponent(labelScope.labels)}&label_op=${encodeURIComponent(labelScope.label_op)}`
         : '';
 
+    // NOTE: do NOT clear _blastPendingSeed here — b21 sets it right before
+    // this call, and onEnter needs it to scope the sidebar list + pre-select.
+    // It is cleared once the sidebar list actually applies it, or when the
+    // sidebar list itself picks an entity.
     const isLatest = beginRequest('blast');
     fetch(`/api/blast-radius?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}&team=${encodeURIComponent(teamFilter)}&ignore_defaults=${ignoreDefaults}${exclusionParams}${labelParams}`)
         .then(res => res.json())
@@ -8836,7 +8885,23 @@ function _initGraphLayoutMode() {
     bind('click', 'b18', function (event) { applyGraphFocus(document.getElementById('graph-selection').dataset.nodeId); });
     bind('click', 'b19', function (event) { clearGraphFocus(); });
     bind('click', 'b20', function (event) { expandNodeConnections(_graphSelected); });
-    bind('click', 'b21', function (event) { const c=document.getElementById('graph-selection');calculateBlastRadius(c.dataset.nodeType,c.dataset.nodeName);switchView('blast-radius'); });
+    bind('click', 'b21', function (event) {
+        const c = document.getElementById('graph-selection');
+        const type = c.dataset.nodeType;
+        const id = c.dataset.nodeName;
+        // Carry the pick into the Blast Radius sidebar so the entity is
+        // pre-selected there, not just in the diagram. Only when the seed
+        // is not already picked — re-clicking the button must not clobber
+        // the operator's current selection with a fresh auto-pick.
+        const current = document.getElementById('blast-type-selector');
+        const alreadyPicked = selectedEntityId && id === selectedEntityId;
+        if (!alreadyPicked && current && (type === 'software' || type === 'user')) {
+            current.value = type;
+            _blastPendingSeed = { type: type, id: id };
+        }
+        calculateBlastRadius(type, id);
+        switchView('blast-radius');
+    });
     bind('change', 'b22', function (event) { calculateBlastRadius(); });
     bind('change', 'b23', function (event) { loadBlastEntities(); });
     bind('keyup', 'b24', function (event) { filterBlastEntities(); });

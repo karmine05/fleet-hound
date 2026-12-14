@@ -1457,7 +1457,7 @@ textarea {
 }
 
 .metric {
-    padding: var(--space-4) var(--space-5);
+    padding: var(--space-3) var(--space-4);
     background: var(--bg-secondary);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
@@ -1514,18 +1514,37 @@ textarea {
     margin: 0 auto;
 }
 
+/* The sidebar's fixed controls (notably the 335px label widget) overflow the
+   grid row on short viewports. Let it scroll so the entity list — and the
+   pre-selected seed — are always reachable instead of clipped out of view.
+   Gaps are tightened and the label list capped (blast-scoped) so the entity
+   list fits the first screen on normal viewports without scrolling. */
+.blast-dashboard > .sidebar {
+    overflow-y: auto;
+    min-height: 0;
+    gap: var(--space-3);
+}
+.blast-dashboard .label-list {
+    max-height: 120px;
+}
+
 .blast-main {
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: var(--space-5);
+    /* Three stacked children: seed header (auto), metrics (auto), and the
+       diagram (1fr). The diagram is the only flexible row, so it eats every
+       pixel left by the trimmed top section. A single minmax(0,1fr) row put
+       the 1fr on the seed header instead, collapsing it to 0px. */
+    grid-template-rows: auto auto minmax(0, 1fr);
+    gap: var(--space-4);
     min-height: 0;
 }
 
-/* Seed header + risk-context chips above the metrics grid. */
+/* Seed header + risk-context chips above the metrics grid. Deliberately
+   tight — the radial diagram below needs the space. */
 .blast-top {
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
+    gap: var(--space-2);
     min-width: 0;
 }
 .blast-results-head {
@@ -1540,13 +1559,20 @@ textarea {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    line-height: 1.2;
 }
+/* Risk-context chips scroll horizontally instead of wrapping into new
+   rows — a long co-install list used to eat a third of the pane. */
 .blast-seed-context {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
 }
+.blast-seed-context::-webkit-scrollbar { display: none; }
 .blast-seed-context[hidden] { display: none; }
 .blast-seed-chip {
     display: inline-flex;
@@ -1565,13 +1591,13 @@ textarea {
     background: var(--bg-secondary);
     border-radius: var(--radius-lg);
     border: 1px solid var(--border);
-    padding: var(--space-5);
-    padding-top: calc(var(--space-5) + 22px); /* clear the floating switch */
+    padding: var(--space-4);
+    padding-top: calc(var(--space-4) + 22px); /* clear the floating switch */
     display: flex;
     justify-content: center;
     align-items: stretch;
     gap: var(--space-4);
-    min-height: 400px;
+    min-height: 0; /* let the pane shrink to the space it actually has */
     position: relative;
 }
 
@@ -1580,7 +1606,6 @@ textarea {
     min-width: 0;
     width: 100%;
     height: 100%;
-    min-height: 400px;
     display: flex;
     justify-content: center;
     align-items: flex-start;
@@ -1648,7 +1673,7 @@ textarea {
         height: auto;
     }
     .entity-list { max-height: 320px; }
-    .blast-main { grid-template-rows: auto auto; min-width: 0; order: 1; }
+    .blast-main { grid-template-rows: minmax(0, auto); min-width: 0; order: 1; }
     .blast-dashboard > .sidebar { order: 2; height: auto !important; }
     .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .chart-container {
@@ -1668,7 +1693,7 @@ textarea {
     flex: 1 1 0;
     min-width: 0;
     width: 100%;
-    min-height: 400px;
+    min-height: 320px; /* keeps the pane usable on short viewports */
     display: flex;
     justify-content: center;
     align-items: center;
@@ -1718,7 +1743,13 @@ textarea {
 }
 
 .entity-list {
-    flex: 1;
+    flex: 1 1 0;
+    /* The blast sidebar's fixed content (label widget + filters + gaps) is
+       ~250px taller than the grid row on short viewports, so a min-height:0
+       floor collapsed the list to 13px and pushed it out of view. Give it a
+       real floor and let the sidebar (overflow-y:auto below) scroll to it;
+       the list keeps its own internal scrollbar for the 1000 rows. */
+    min-height: 200px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
