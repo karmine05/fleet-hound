@@ -368,6 +368,46 @@ var macOSSystemNames = set(
 	"preview", "print center", "reminders", "safari", "shortcuts", "spotlight",
 	"stickies", "stocks", "system information", "system preferences", "system settings",
 	"terminal", "time machine", "tips", "tv", "voiceover", "weather",
+	// Dec 2026 census wave 2: Apple system apps, panes and services surfaced
+	// by MDM inventory on the `apps` feed. Curated one-by-one against the live
+	// candidate pool — every name below is an Apple-shipped component, and
+	// every uncertain name (hermes, javalauncher, storeuid, …) was deliberately
+	// left in the candidate pool: a hidden real app is worse than a missed
+	// daemon. Generic first-party words (books, clock, dock, games, messages,
+	// numbers, pages, photos, passwords, family, freeform) join the same class
+	// as the pre-existing home/maps/news/tv entries.
+	"airscanlegacydiscovery", "airscanscanner", "archive utility",
+	"askpermissionui", "assistivecontrol", "automationmodeui",
+	"automator application stub", "automator installer",
+	"bluetoothsetupassistant", "books", "calendar / reminders",
+	"captive network assistant", "certificate assistant",
+	"cinematicframingonboardingui", "classroomstudentmenuextra", "clock",
+	"control strip", "controlcenter", "desk view", "dictationim",
+	"digital color meter", "diskimagemounter", "diskimages ui agent", "dock",
+	"dwell control", "emoji & symbols", "emojifunctionrowim", "erase assistant",
+	"family", "family request", "familyextensionhost", "feedback assistant",
+	"feedbackremoteview", "fileprovider-feedback", "findmy", "findmymessenger",
+	"folder actions setup", "folderactionsdispatcher", "freeform",
+	"gameoverlayui", "games", "gametrampoline", "icloudusernotificationsd",
+	"identityservicesd", "image events", "image playground",
+	"install command line developer tools", "install in progress",
+	"installer progress", "ios app installer", "iphone mirroring",
+	"japanese kana palette", "japaneseim-kanatyping", "japaneseim-romajityping",
+	"kerberosmenuextra", "keyboard setup assistant", "koreanim", "live speech",
+	"lockscreen", "loginwindow", "magnifier", "messages", "mobiledeviceupdater",
+	"notificationcenter", "nowplayingtouchui", "numbers", "pages", "passwords",
+	"photos", "pluginim", "preloginsystembannerrenderer", "pressandhold",
+	"qlmanage", "quick look simulator", "registerpluginim", "screencaptureui",
+	"screensaverengine", "script menu", "shortcutdroplet", "shortcuts events",
+	"shortcutsactions", "sociallayerd", "softwareupdatenotificationmanager",
+	"speech service", "speechdatainstallerd", "speechrecognitionserver",
+	"stagemanageronboarding", "sync services ui daemon", "system events",
+	"system speech", "systemintents", "textinputswitcher",
+	"tipsspotlighthandler", "trackpadim", "transliterationim", "tyim",
+	"uasharedpasteboardprogressui", "uikitsystem", "universalaccessauthwarn",
+	"universalaccesscontrol", "usernotificationcenter", "vietnameseim",
+	"voicememos", "voiceover quickstart", "voiceover utility",
+	"widgetrenderer_activities", "wireless diagnostics", "xcode previews",
 )
 
 // macOSServiceSuffixRE matches lowercase-concatenated Apple/vendor service
@@ -398,6 +438,25 @@ var windowsSystemNameRE = pyRegexp("(?i)", `^(`+
 	`|vs jit debugger|vs script debugging|windows software development kit|windows sdk`+
 	`|windows (feature experience|web experience|driver package|package manager|app runtime)`+
 	`|application compatibility|compatibility fix|compatibility enhanc`+
+	// Dec 2026 census wave 2 — measured from the cooled candidate pool, one
+	// name at a time: Microsoft Defender/DLP service binaries, Azure Arc
+	// management agents (versions cross-matched to azcmagent), Windows legacy
+	// tooling, spaced first-party component names, and hardware driver suites.
+	// Exact names or unique vendor prefixes only; every real app observed in
+	// the same pool (7-Zip, PuTTY tools, Docker Desktop, Node, KeePass, Plex,
+	// REAPER, …) stays visible, and binary names I was not >80% sure about
+	// (setup_wm, imagingdevices, msoia, msrdc, browsercore, …) stay in the
+	// pool for the resolver chain to adjudicate.
+	`|mpcmdrun|mpcopyaccelerator|mpdefendercoreservice|mpdlpcmd|mpdlpservice|`+
+	`mpextms|mssense|nissrv|offlinescannershell|mipdlp|dlpuseragent|microsoft defender`+
+	`|azcmagent|himds|arcproxy|azurearcconfiguration|azure connected machine agent`+
+	`|wabmig|extexport|createdump`+
+	`|microsoft gameinput|microsoft system clr types.*|microsoft teams meeting add-in.*|`+
+	`microsoft visual studio setup.*|microsoft windows application compatibility.*|`+
+	`microsoft ink handwriting recognition.*|microsoft edge webview2.*|microsoft family`+
+	`|.*local experience pack.*`+
+	`|cp210x.*|ene video capture.*|elan (touchpad|trackpoint).*|red hat qxl.*|`+
+	`intel.{0,2} ?proset.*`+
 	`)([-. ].*)?$`)
 
 // windowsSystemMarkerRE catches plumbing markers that appear mid-name
@@ -417,9 +476,20 @@ var windowsUpdateRE = pyRegexp("(?i)", `^(security update|update) for .*\((kb[0-
 // narrow: the microsoft/windows branch requires an immediate . _ or -
 // separator, so spaced product installs ("microsoft office …") are never
 // caught by this pattern (existing rules own those); docker-* helpers and
-// single-token microsoftwindows* IDs are left in the pool pending review.
+// real apps like putty.exe/handbrake.exe stay in the pool.
+//
+// Wave 2 (second census): the previously deferred single-token IDs are now
+// confirmed component namespaces — microsoftwindows.client.* (CBS/core/OOBE/
+// photon/crossdevice), microsoftcorporationii.* (quickassist, WSL) — plus
+// Intel appup.* driver updaters, ink.handwriting components, the gameinput
+// Gaming Services redist, xboxservice.exe, windowsappruntimeinstall* and the
+// ncsiuwpapp NCSI UWP app. The family list in windowsSystemNameRE requires a
+// separator after the prefix, so these concatenated tokens live here instead.
 var windowsComponentRE = pyRegexp("(?i)",
-	`^((microsoft|windows)[._-]|wmp[a-z]*|qemu-ga|virtiofs|vdagent|netkvm|gspawn-win|ie(diagcmd|diangcmd|instal|lowutil))`)
+	`^((microsoft|windows)[._-]|microsoftwindows\.|microsoftcorporationii\.|`+
+		`appup\.|ink\.handwriting|gameinput|xboxservice|windowsappruntimeinstall|`+
+		`ncsiuwpapp|wmp[a-z]*|qemu-ga|virtiofs|vdagent|netkvm|gspawn-win|`+
+		`ie(diagcmd|diangcmd|instal|lowutil))`)
 
 // isOSPlumbingName is the conservative junk separation from §6: Apple-shipped
 // panes/services on the `apps` source, Windows plumbing families on

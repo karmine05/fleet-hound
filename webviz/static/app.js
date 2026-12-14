@@ -2396,7 +2396,7 @@ function renderPostureReport(meta, shadow, ooda, enrich) {
             `<div><dt>Categorized</dt><dd>${postureNum(cat)} / ${postureNum(total)}` +
             (pct != null ? ` (${pct}%)` : '') + '</dd></div>' +
             `<div><dt>Actionable candidates</dt><dd>${postureNum(enrich.queue_candidates)}` +
-            ` (${postureNum(enrich.queue_ready)} ready · ${postureNum(enrich.queue_cooldown)} cooling)</dd></div>` +
+            ` (${postureNum(enrich.queue_ready)} ready · ${postureNum(enrich.queue_cooldown)} queued for retry)</dd></div>` +
             `<div><dt>Out of scope</dt><dd>${postureNum(enrich.queue_out_of_scope)}</dd></div>` +
             `<div><dt>System packages</dt><dd>${postureNum(enrich.queue_system_packages)}</dd></div>` +
             `<div><dt>Browser extensions</dt><dd>${postureNum(enrich.queue_extensions)}</dd></div>` +
