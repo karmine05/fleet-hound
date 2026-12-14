@@ -90,6 +90,7 @@ test_wikidata.py
 docs/*
 !docs/extension-threat-intel.md
 !docs/enrichment-architecture.md
+!docs/enrichment-scope.md
 .state.json
 .etl.lock
 pytest.ini
