@@ -3421,8 +3421,11 @@ function updateBlastSeedContext(data) {
 
     const related = data.related_software || [];
     if (related.length) {
-        chip(`co-installed: ${related.slice(0, 3).map(r =>
-            `${escapeHtml(String(r.name))} (${Number(r.overlap) || 0})`).join(', ')}${related.length > 3 ? `, +${related.length - 3} more` : ''}`);
+        // Ranked by co-install Jaccard (backend): name (shared hosts, similarity%).
+        chip(`co-installed: ${related.slice(0, 3).map((r) => {
+            const sim = r.jaccard != null ? `, ${Math.round(Number(r.jaccard) * 100)}%` : '';
+            return `${escapeHtml(String(r.name))} (${Number(r.overlap) || 0}${sim})`;
+        }).join(', ')}${related.length > 3 ? `, +${related.length - 3} more` : ''}`);
     }
 
     ctx.textContent = '';
@@ -3471,7 +3474,10 @@ function exportBlastCsv() {
     (details.users || []).forEach((u) => push('detail', 'user', u));
     (details.platforms || []).forEach((p) => push('detail', 'platform', p));
     (details.teams || []).forEach((t) => push('detail', 'team', t));
-    (data.related_software || []).forEach((r) => push('related_software', r.name, r.overlap));
+    (data.related_software || []).forEach((r) => {
+        push('related_software', r.name, r.overlap);
+        if (r.jaccard != null) push('related_software_jaccard', r.name, Math.round(Number(r.jaccard) * 100) / 100);
+    });
 
     const csv = rows.map((r) => r.map(_csvCell).join(',')).join('\r\n');
     const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });

@@ -165,25 +165,48 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 	metrics["platform_diversity"] = len(detailPlatforms)
 
 	// Related-software spread (software seed): what else shares the seed's
-	// hosts. Co-install overlap is the footprint that makes the blast
-	// radius bigger than the seed alone; bounded to the top 10.
+	// hosts, ranked by Jaccard similarity of host sets. Computed in Go from one
+	// O(edges) fetch rather than a Cypher pairwise self-join, which explodes
+	// past the memory ceiling at scale; bounded to the top 10.
 	related := []any{}
 	if nodeType == "software" && len(hosts) > 0 {
-		relRows, err := db.Query(ctx, `
-                MATCH (s:Software {name: $id})-[:INSTALLED_ON]->(h:Host)
+		ciRows, err := db.Query(ctx, `
+                MATCH (o:Software)-[:INSTALLED_ON]->(h:Host)
                 WHERE 1=1 `+teamClause+` `+labelFrag+`
-                MATCH (o:Software)-[:INSTALLED_ON]->(h)
-                WHERE o.name <> $id
-                RETURN o.name AS name, count(DISTINCT h) AS overlap
-                ORDER BY overlap DESC, name ASC
-                LIMIT 10
+                RETURN o.name AS name, collect(DISTINCT h.fleet_host_id) AS hosts
             `, params)
 		if err != nil {
 			return err
 		}
-		for _, rr := range relRows {
-			ov, _ := graphdb.AsInt64(rr["overlap"])
-			related = append(related, map[string]any{"name": rr["name"], "overlap": ov})
+		seedSet := make(map[string]struct{}, len(hostFids))
+		for _, fid := range hostFids {
+			if k := hostKey(fid); k != "" {
+				seedSet[k] = struct{}{}
+			}
+		}
+		candHosts := make(map[string]map[string]struct{}, len(ciRows))
+		for _, rr := range ciRows {
+			name := pyFmt(rr["name"])
+			if name == "" {
+				continue
+			}
+			hostSet := map[string]struct{}{}
+			if hl, ok := rr["hosts"].([]any); ok {
+				for _, hv := range hl {
+					if k := hostKey(hv); k != "" {
+						hostSet[k] = struct{}{}
+					}
+				}
+			}
+			candHosts[name] = hostSet
+		}
+		for _, row := range computeCoInstall(nodeID, seedSet, candHosts, 10) {
+			related = append(related, map[string]any{
+				"name":    row.Name,
+				"overlap": row.Overlap,
+				"jaccard": row.Jaccard,
+				"hosts":   row.Hosts,
+			})
 		}
 	}
 
