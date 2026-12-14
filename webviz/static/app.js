@@ -1115,6 +1115,8 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
         graphLabels.style('opacity', null);
         link.attr('stroke-opacity', linkOpacity);
         link.attr('stroke-width', linkWidth);
+        node.classed('highlight-node', false);
+        link.classed('highlight-link', false);
         HOUND.tooltip.hide();
     }
 
@@ -1123,6 +1125,16 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
             const near = neighbours.get(d.id) || new Set();
             node.style('opacity', n => (n.id === d.id || near.has(n.id) ? 1 : 0.12));
             graphLabels.style('opacity', n => (n.id === d.id || near.has(n.id) ? 1 : 0.12));
+            // The glow lands ONLY on this node's connection points and the
+            // edges it shares with its direct neighbours. Anything wider
+            // (the old depth-2 correlation wash) lit the whole hairball and
+            // explained nothing.
+            node.classed('highlight-node', n => (n.id === d.id || near.has(n.id)));
+            link.classed('highlight-link', l => {
+                const s = typeof l.source === 'object' ? l.source.id : l.source;
+                const t = typeof l.target === 'object' ? l.target.id : l.target;
+                return s === d.id || t === d.id;
+            });
             link.attr('stroke-opacity', l => {
                 const s = typeof l.source === 'object' ? l.source.id : l.source;
                 const t = typeof l.target === 'object' ? l.target.id : l.target;
@@ -4617,8 +4629,6 @@ const pathfinder = {
     pickedTo: null,
 };
 let _pathfinderClickHandler = null;
-let _hoverDebounceTimer = null;
-let _correlationFetchToken = 0;
 let _clustersOn = false;
 
 function _pathStatus(msg) {
@@ -4829,56 +4839,36 @@ function _clearPathHighlights() {
     }
 }
 
-// ---- Hover correlation overlay ----
-function _wireHoverCorrelation() {
+// ---- Hover pulse ring ----
+// The old depth-2 correlation fetch painted highlight-node/highlight-link
+// over the whole two-hop neighbourhood — on a dense co-install graph that
+// is the entire graph, so every edge glowed orange and nothing was
+// explained. Hover highlighting now lives in renderGraph's own mouseenter
+// handler, scoped to the hovered node's direct edges. All that is left
+// here is the pulse-ring affordance.
+function _wireHoverPulse() {
     d3.selectAll('#graph .node')
         .on('mouseenter.correlate', function (event, d) {
             if (pathfinder.active) return;
-            if (_hoverDebounceTimer) clearTimeout(_hoverDebounceTimer);
-            const token = ++_correlationFetchToken;
-            _hoverDebounceTimer = setTimeout(() => _fetchCorrelation(d, token), 250);
             _addPulseRing(d);
         })
         .on('mouseleave.correlate', function () {
-            if (_hoverDebounceTimer) {
-                clearTimeout(_hoverDebounceTimer);
-                _hoverDebounceTimer = null;
-            }
-            _correlationFetchToken++;
             d3.selectAll('#graph .pulse-ring').remove();
-            if (!pathfinder.active && !_clustersOn) {
-                d3.selectAll('#graph .node').classed('highlight-node', false);
-                d3.selectAll('#graph .link').classed('highlight-link', false);
-            }
         });
 }
 
 function _addPulseRing(d) {
     d3.selectAll('#graph .pulse-ring').remove();
-    const svg = d3.select('#graph svg');
-    if (svg.empty()) return;
-    svg.append('circle')
+    // Ring lives INSIDE the node's <g>, so it rides the node's transform:
+    // a standalone circle pinned once at hover time drifted off the node
+    // whenever the simulation (or zoom) moved it. pointer-events:none keeps
+    // the radiating ring from enlarging the node's hover hit-region.
+    const nodeG = d3.selectAll('#graph .node').filter(n => n.id === d.id);
+    if (nodeG.empty()) return;
+    nodeG.append('circle')
         .attr('class', 'pulse-ring')
-        .attr('cx', d.x || 0)
-        .attr('cy', d.y || 0)
+        .attr('pointer-events', 'none')
         .attr('r', 12);
-}
-
-async function _fetchCorrelation(d, token) {
-    if (!d || !d.id) return;
-    try {
-        const r = await fetch(`/api/correlate?id=${encodeURIComponent(d.id)}&depth=2${_scopeQuerySuffix()}`);
-        if (!r.ok) return;
-        if (token !== _correlationFetchToken) return; // stale hover
-        const data = await r.json();
-        const ids = new Set((data.nodes || []).map(n => n.id));
-        d3.selectAll('#graph .node').classed('highlight-node', n => ids.has(n.id));
-        d3.selectAll('#graph .link').classed('highlight-link', l => {
-            const sId = (l.source && l.source.id) || l.source;
-            const tId = (l.target && l.target.id) || l.target;
-            return ids.has(sId) && ids.has(tId);
-        });
-    } catch (_e) { /* swallow */ }
 }
 
 // ---- Cluster grouping ----
@@ -5074,12 +5064,12 @@ function _removeClusterForces() {
     root.selectAll('.cluster-label-layer').remove();
 }
 
-// Re-wire correlation hover after every renderGraph(); patch the global.
+// Re-wire the hover pulse ring after every renderGraph(); patch the global.
 // Rest args so every signature change (e.g. keepBuiltins) passes through.
 const _origRenderGraph = renderGraph;
 renderGraph = function (...args) {
     _origRenderGraph(...args);
-    _wireHoverCorrelation();
+    _wireHoverPulse();
     if (pathfinder.active) _bindPathfinderClicks();
     // simulation stays null on renderGraph's hidden-view early return
     // (_graphPending); the replay goes through this wrapper once it has size.
