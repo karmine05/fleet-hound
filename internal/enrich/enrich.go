@@ -205,19 +205,25 @@ func writeEnriched(ctx context.Context, db *graphdb.DB, name string, cats []stri
 // never match verbatim, so the chain retries with the noise stripped. The
 // literal name always goes first: stripping is a fallback, never a rewrite.
 func lookupItem(ctx context.Context, it item, client *http.Client) (result, []string, string, enrichMeta) {
+	// The AI seed list (aiseed.go) is a curated in-repo source: its categories
+	// are ADDITIVE to whatever the chain returns, and when the chain knows
+	// nothing at all, a seed hit still categorizes the item — known AI tools
+	// must never sit in the uncategorized pool just because Wikipedia has no
+	// article (docs/enrichment-scope.md S9).
+	seedCats, isAI := classifyAISeed(it.name)
 	for _, name := range nameVariants(it.name) {
 		if cats, desc, ok := catalog.Lookup(name); ok {
-			return resultHit, cats, desc, enrichMeta{source: "catalog"}
+			return resultHit, mergeCats(cats, seedCats), desc, enrichMeta{source: "catalog"}
 		}
 		if r, ok := resolveBySource(ctx, withName(it, name), client); ok {
-			return resultHit, r.cats, r.desc, r.meta
+			return resultHit, mergeCats(r.cats, seedCats), r.desc, r.meta
 		}
 	}
 	var lastRes result
 	for _, name := range nameVariants(it.name) {
 		res, cats, desc := wikiSummary(ctx, name, client)
 		if res == resultHit {
-			return resultHit, cats, desc, enrichMeta{source: "wikipedia"}
+			return resultHit, mergeCats(cats, seedCats), desc, enrichMeta{source: "wikipedia"}
 		}
 		if res == resultTransient {
 			// Backoff applies: don't spend a second lookup on a rate-limited
@@ -225,6 +231,9 @@ func lookupItem(ctx context.Context, it item, client *http.Client) (result, []st
 			return res, cats, desc, enrichMeta{source: "wikipedia"}
 		}
 		lastRes = res
+	}
+	if isAI {
+		return resultHit, seedCats, "", enrichMeta{source: "ai_seed_list"}
 	}
 	return lastRes, nil, "", enrichMeta{source: "wikipedia"}
 }

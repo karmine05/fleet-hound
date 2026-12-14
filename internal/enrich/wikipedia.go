@@ -59,6 +59,21 @@ var keywordToCategory = []struct {
 	keywords []string
 	cats     []string
 }{
+	// Shadow-AI + risk semantics (docs/enrichment-scope.md §4, increment I2):
+	// AI classes come FIRST — an AI tool's description usually also says
+	// "chat", "browser" or "assistant", and the AI class is the risk-bearing
+	// one. Plurals are listed explicitly: keywordMatch is word-boundary, so
+	// "model" never matches "models".
+	{[]string{"ai assistant", "ai chatbot", "chatbot", "virtual assistant", "ai-powered assistant"}, []string{"AI Tool", "AI Assistant"}},
+	{[]string{"ai coding", "coding assistant", "code completion", "ai code completion", "ai pair programmer"}, []string{"AI Tool", "AI Coding Agent"}},
+	{[]string{"large language model", "large language models", "language model", "language models", "llm", "llms"}, []string{"AI Tool", "LLM"}},
+	{[]string{"ai agent", "agentic", "autonomous agent"}, []string{"AI Tool", "AI Agent"}},
+	{[]string{"machine learning framework", "machine learning platform", "deep learning", "neural network", "neural networks"}, []string{"AI Tool", "Machine Learning"}},
+	{[]string{"generative ai", "text-to-image", "image generation", "diffusion model", "stable diffusion", "ai image generator"}, []string{"AI Tool", "Generative AI"}},
+	// Risk classes the fleet actually needs for quantification (scope §4).
+	{[]string{"disk encryption", "file encryption", "full-disk encryption", "encryption software"}, []string{"Security Tool", "Disk Encryption"}},
+	{[]string{"password vault", "credential manager", "password safe", "password management"}, []string{"Security Tool", "Password Manager"}},
+	{[]string{"network tunnel", "tunneling", "port forwarding", "reverse proxy", "socks proxy", "proxy server"}, []string{"Network Tool", "Tunneling"}},
 	{[]string{"password manager"}, []string{"Security Tool", "Password Manager"}},
 	{[]string{"vpn", "virtual private network"}, []string{"Privacy Tool", "VPN"}},
 	{[]string{"antivirus", "anti-virus", "endpoint detection"}, []string{"Security Tool", "Antivirus"}},

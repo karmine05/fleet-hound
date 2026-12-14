@@ -311,11 +311,20 @@ func CategorizeMain(ctx context.Context, args []string) int {
 	uri := fs.String("memgraph-uri", DefaultMemgraphURI(), "Memgraph Bolt URI (default: from MEMGRAPH_URI or .env)")
 	limit := fs.Int("limit", 500, "Maximum items to process (default: 500, use 0 for ALL)")
 	names := fs.String("names", "", "Comma-separated list of specific software names to enrich")
+	backfill := fs.Bool("backfill-categories", false,
+		"Re-derive categories from persisted descriptions and apply the AI seed list to already-categorized software (additive; never removes a category)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
+	}
+	if *backfill {
+		if err := BackfillCategories(ctx, *uri); err != nil {
+			slog.Error("category backfill failed", "err", err)
+			return 1
+		}
+		return 0
 	}
 	var list []string
 	if *names != "" {
@@ -328,4 +337,63 @@ func CategorizeMain(ctx context.Context, args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// BackfillCategories applies the new risk-semantics vocabulary (I2,
+// docs/enrichment-scope.md) to software that was categorized before it
+// existed: re-derives categories from each persisted wikidata_description and
+// applies the AI seed list by name. Strictly additive — mergeDerived never
+// removes an existing category and never folds the ["Application"] fallback
+// into a specific taxonomy. Idempotent: a second run adds nothing and writes
+// nothing.
+func BackfillCategories(ctx context.Context, memgraphURI string) error {
+	slog.Info("category backfill: connecting to memgraph", "uri", memgraphURI)
+	user, pwd := memgraphAuth()
+	db := graphdb.New(memgraphURI, user, pwd, graphdb.WithInitRetry(1, 0))
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		db.Close(cctx)
+	}()
+	if _, err := db.Driver(ctx); err != nil {
+		slog.Error("could not connect to memgraph", "err", err)
+		return nil
+	}
+	rows, err := db.Query(ctx, `
+		MATCH (s:Software)
+		WHERE s.category IS NOT NULL AND size(s.category) > 0
+		RETURN s.name AS name, s.category AS category,
+		       coalesce(s.wikidata_description, '') AS descr
+	`, nil)
+	if err != nil {
+		return fmt.Errorf("backfill read: %w", err)
+	}
+	updated := 0
+	for _, r := range rows {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("backfill cancelled: %w", err)
+		}
+		name := graphdb.AsString(r["name"])
+		if name == "" {
+			continue
+		}
+		existing := catalog.SourcesFrom(r["category"])
+		descr := graphdb.AsString(r["descr"])
+		merged := mergeDerived(existing, InferCategoriesFromDescription(descr, ""))
+		if seedCats, ok := classifyAISeed(name); ok {
+			merged = mergeCats(merged, seedCats)
+		}
+		if len(merged) == len(existing) {
+			continue // nothing added: idempotent no-write
+		}
+		if _, err := runWithRetry(ctx, db, `
+			MATCH (s:Software {name: $name})
+			SET s.category = $category
+		`, map[string]any{"name": name, "category": nonNil(merged)}); err != nil {
+			return err
+		}
+		updated++
+	}
+	slog.Info(fmt.Sprintf("category backfill finished scanned=%d updated=%d", len(rows), updated))
+	return nil
 }
