@@ -202,6 +202,40 @@ const shadowITQuery = `
 
 // decidePhase computes Shadow IT outliers + graph totals. Returns
 // (findings payload, summary for the cycle row).
+// shadowITFlagNames extracts software names from a Decide shadow_it findings
+// list. Pure so the extraction is unit-testable without a graph.
+func shadowITFlagNames(shadow []any) []string {
+	names := make([]string, 0, len(shadow))
+	for _, f := range shadow {
+		m, ok := f.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := m["name"].(string); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// stampShadowITFlags writes s.shadow_it = true onto every named Software node
+// and removes the flag from nodes that no longer qualify, so a delisted app
+// stops glowing on the next cycle.
+func stampShadowITFlags(ctx context.Context, db *graphdb.DB, shadow []any) error {
+	names := shadowITFlagNames(shadow)
+	// MATCH, not MERGE: the detector only ever names existing Software nodes,
+	// and MERGE would create bare nodes for any name that doesn't match.
+	if _, err := db.Exec(ctx,
+		"UNWIND $names AS n MATCH (s:Software {name: n}) SET s.shadow_it = true",
+		map[string]any{"names": names}); err != nil {
+		return err
+	}
+	_, err := db.Exec(ctx,
+		"MATCH (s:Software) WHERE s.shadow_it = true AND NOT s.name IN $names REMOVE s.shadow_it",
+		map[string]any{"names": names})
+	return err
+}
+
 func decidePhase(ctx context.Context, db *graphdb.DB) (map[string]any, map[string]any) {
 	findings := map[string]any{
 		"generated_iso":    app.PyISO(nowFn()),
@@ -293,6 +327,14 @@ func decideQueries(ctx context.Context, db *graphdb.DB, findings, summary map[st
 	}
 	findings["shadow_it"] = shadow
 	summary["shadow_it_count"] = len(shadow)
+
+	// A4: persist the decision as node properties so the graph, blast radius
+	// and search can flag shadow-IT software without re-running the detector.
+	// Best-effort: a stamp failure logs and retries next cycle rather than
+	// losing the whole cycle's findings.
+	if err := stampShadowITFlags(ctx, db, shadow); err != nil {
+		slog.Warn("ooda: shadow_it stamp failed (will retry next cycle)", "err", err)
+	}
 
 	// New-install swarms: hosts whose inventory gained several first-seen
 	// installs inside the window — the tool-drop / fresh-onboarding shape.

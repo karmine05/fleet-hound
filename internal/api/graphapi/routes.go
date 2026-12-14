@@ -150,6 +150,11 @@ func addSoftwareFacts(n map[string]any, rec map[string]any) {
 	if truthy(rec["known_bad"]) {
 		n["known_bad"] = rec["known_bad"]
 	}
+	// A4: the OODA cycle stamps shadow_it onto Software each cycle; surface
+	// it so the graph can ring flagged software from stored state.
+	if truthy(rec["shadow_it"]) {
+		n["shadow_it"] = rec["shadow_it"]
+	}
 }
 
 func hostDetails(rec map[string]any) string {

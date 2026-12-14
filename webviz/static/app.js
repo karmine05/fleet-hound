@@ -2135,10 +2135,6 @@ function renderBlastList(entities, autoSelect) {
 // radius). Called after every list render: a seed whose type matches the
 // current list wins, and the search input is NOT touched — the operator's
 // filter stays intact.
-// Pre-select the entity the operator came from (Graph selection → Blast
-// radius). Called after every list render: a seed whose type matches the
-// current list wins, and the search input is NOT touched — the operator's
-// filter stays intact.
 function _applyPendingBlastSeed() {
     if (!_blastPendingSeed) return;
     const seed = _blastPendingSeed;

@@ -224,6 +224,7 @@ func (h *handlers) graphFullQuery(w http.ResponseWriter, r *http.Request, frag s
 		"        s.vendor AS vendor, s.license AS license, s.homepage AS homepage, "+
 		"        s.categorization_source AS categorization_source, "+
 		"        s.risk_band AS risk_band, s.risk_score AS risk_score, s.known_bad AS known_bad, "+
+		"        s.shadow_it AS shadow_it, "+
 		"        vendor_slugs, host_count", params)
 	if err != nil {
 		return err
