@@ -2,6 +2,7 @@ package enrich
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -313,6 +314,10 @@ func CategorizeMain(ctx context.Context, args []string) int {
 	names := fs.String("names", "", "Comma-separated list of specific software names to enrich")
 	backfill := fs.Bool("backfill-categories", false,
 		"Re-derive categories from persisted descriptions and apply the AI seed list to already-categorized software (additive; never removes a category)")
+	backfillVendors := fs.Bool("backfill-vendors", false,
+		"Resolve a vendor for AI-classified software that lacks one via the source resolver chain (additive; never overwrites)")
+	scoreRisk := fs.Bool("score-risk", false,
+		"Score every real-app Software node (capability x trust x exposure x rarity) and persist risk_score/risk_band/risk_signals_json; skips OS plumbing")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -322,6 +327,20 @@ func CategorizeMain(ctx context.Context, args []string) int {
 	if *backfill {
 		if err := BackfillCategories(ctx, *uri); err != nil {
 			slog.Error("category backfill failed", "err", err)
+			return 1
+		}
+		return 0
+	}
+	if *backfillVendors {
+		if err := BackfillVendors(ctx, *uri); err != nil {
+			slog.Error("vendor backfill failed", "err", err)
+			return 1
+		}
+		return 0
+	}
+	if *scoreRisk {
+		if err := ScoreRiskBackfill(ctx, *uri); err != nil {
+			slog.Error("risk scoring failed", "err", err)
 			return 1
 		}
 		return 0
@@ -395,5 +414,128 @@ func BackfillCategories(ctx context.Context, memgraphURI string) error {
 		updated++
 	}
 	slog.Info(fmt.Sprintf("category backfill finished scanned=%d updated=%d", len(rows), updated))
+	return nil
+}
+
+// ScoreRiskBackfill ports the extintel risk shape onto every real-app Software
+// node (I4, docs/enrichment-scope.md §4): gathers host_count / user_count /
+// platform spread from the graph, scores capability × trust × exposure ×
+// rarity, and persists risk_score / risk_band / risk_signals_json — the exact
+// property shape the extension worker already writes, so the existing
+// ?risk_bands= filter, graph risk colouring and blast-radius surfaces light up
+// with real data. OS plumbing is skipped (catalog.IsSystemPackage): risk on a
+// driver binary is noise. Idempotent in effect — the scorer is deterministic,
+// so re-running writes the same values and keeps risk current as the fleet
+// changes.
+func ScoreRiskBackfill(ctx context.Context, memgraphURI string) error {
+	slog.Info("risk scoring: connecting to memgraph", "uri", memgraphURI)
+	user, pwd := memgraphAuth()
+	db := graphdb.New(memgraphURI, user, pwd, graphdb.WithInitRetry(1, 0))
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		db.Close(cctx)
+	}()
+	if _, err := db.Driver(ctx); err != nil {
+		slog.Error("could not connect to memgraph", "err", err)
+		return nil
+	}
+
+	// Fleet size — the rarity denominator.
+	fleetHosts := int64(0)
+	if rows, err := db.Query(ctx, "MATCH (h:Host) RETURN COUNT(h) AS n", nil); err == nil && len(rows) > 0 {
+		fleetHosts, _ = graphdb.AsInt64(rows[0]["n"])
+	}
+
+	// Software metadata + host aggregates.
+	metaRows, err := db.Query(ctx, `
+		MATCH (s:Software)
+		RETURN s.name AS name, s.category AS category, s.vendor AS vendor, s.sources AS sources
+	`, nil)
+	if err != nil {
+		return fmt.Errorf("risk metadata read: %w", err)
+	}
+	type hostAgg struct {
+		hc    int64
+		plats []string
+	}
+	aggByName := map[string]hostAgg{}
+	hostRows, err := db.Query(ctx, `
+		MATCH (s:Software)-[:INSTALLED_ON]->(h:Host)
+		RETURN s.name AS name, COUNT(DISTINCT h) AS hc, COLLECT(DISTINCT h.platform) AS plats
+	`, nil)
+	if err != nil {
+		return fmt.Errorf("risk host-aggregate read: %w", err)
+	}
+	for _, r := range hostRows {
+		hc, _ := graphdb.AsInt64(r["hc"])
+		aggByName[graphdb.AsString(r["name"])] = hostAgg{hc: hc, plats: catalog.SourcesFrom(r["plats"])}
+	}
+
+	// Real apps only: OS plumbing, templates and pkg-feed noise get no risk.
+	type target struct {
+		name   string
+		cats   []string
+		vendor string
+	}
+	var targets []target
+	for _, r := range metaRows {
+		name := graphdb.AsString(r["name"])
+		if name == "" {
+			continue
+		}
+		cats := catalog.SourcesFrom(r["category"])
+		if catalog.IsSystemPackage(name, cats, catalog.SourcesFrom(r["sources"])) {
+			continue
+		}
+		targets = append(targets, target{name: name, cats: cats, vendor: graphdb.AsString(r["vendor"])})
+	}
+
+	// User counts, scoped to the real apps (the USES join stays small).
+	userAgg := map[string]int64{}
+	if len(targets) > 0 {
+		names := make([]string, len(targets))
+		for i, t := range targets {
+			names[i] = t.name
+		}
+		userRows, err := db.Query(ctx, `
+			MATCH (s:Software)-[:INSTALLED_ON]->(h:Host)<-[:USES]-(u:User)
+			WHERE s.name IN $names
+			RETURN s.name AS name, COUNT(DISTINCT u) AS uc
+		`, map[string]any{"names": names})
+		if err != nil {
+			return fmt.Errorf("risk user-aggregate read: %w", err)
+		}
+		for _, r := range userRows {
+			uc, _ := graphdb.AsInt64(r["uc"])
+			userAgg[graphdb.AsString(r["name"])] = uc
+		}
+	}
+
+	updated := 0
+	for _, t := range targets {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("risk scoring cancelled: %w", err)
+		}
+		agg := aggByName[t.name]
+		res := ScoreSoftware(softwareRiskInput{
+			categories: t.cats, vendor: t.vendor,
+			hostCount: agg.hc, userCount: userAgg[t.name],
+			platforms: agg.plats, fleetHosts: fleetHosts,
+		})
+		sigJSON, err := json.Marshal(res.signals)
+		if err != nil {
+			return fmt.Errorf("risk signals marshal %q: %w", t.name, err)
+		}
+		if _, err := runWithRetry(ctx, db, `
+			MATCH (s:Software {name: $name})
+			SET s.risk_score = $score, s.risk_band = $band, s.risk_signals_json = $signals
+		`, map[string]any{"name": t.name, "score": res.score, "band": res.band, "signals": string(sigJSON)}); err != nil {
+			return err
+		}
+		updated++
+	}
+	slog.Info(fmt.Sprintf("risk scoring finished fleet_hosts=%d software=%d real_apps=%d scored=%d",
+		fleetHosts, len(metaRows), len(targets), updated))
 	return nil
 }

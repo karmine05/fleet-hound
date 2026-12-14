@@ -545,7 +545,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			if band, ok := rec["ext_band"].(string); ok {
 				if lvl, ok := extBandToLevel[band]; ok && (!truthy(rec["ext_builtin"]) || levelRank[lvl] > levelRank[riskLevel]) {
 					riskLevel = lvl
-					riskReason = fmt.Sprintf("Risk is %s from the browser-extension risk score (%s/100, band %s). Installed on %d host(s).",
+					riskReason = fmt.Sprintf("Risk is %s from the risk score (%s/100, band %s). Installed on %d host(s).",
 						strings.ToUpper(riskLevel), pyStr(rec["ext_score"]), band, hostCount)
 				}
 			}
@@ -577,6 +577,8 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"display_name":         or(rec["display_name"], rec["software_name"]),
 					"software_type":        softwareType,
 					"risk_level":           riskLevel,
+					"risk_band":            or(rec["ext_band"], ""),
+					"risk_score":           rec["ext_score"],
 					"category":             "Outlier Software",
 					"db_category":          rec["db_category"],
 					"wikidata_description": rec["db_desc"],
@@ -610,12 +612,14 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
                      s.category AS db_category, s.wikidata_description AS db_desc,
                      s.sources AS db_sources,
                      s.vendor AS vendor,
+                     s.risk_score AS risk_score, s.risk_band AS risk_band,
                      min(io.first_seen) AS first_seen,
                      max(io.last_seen) AS last_seen,
                      collect(DISTINCT io.source) AS channels,
                      COUNT(DISTINCT h) AS host_count
                 RETURN software_name, display_name, version, host_count,
-                       db_category, db_desc, db_sources, vendor, first_seen, last_seen, channels
+                       db_category, db_desc, db_sources, vendor, risk_score, risk_band,
+                       first_seen, last_seen, channels
             `, scope)
 		// Two passes: classify from the light aggregate, then collect
 		// hosts/platforms/users only for the matches.
@@ -702,6 +706,8 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"display_name":   or(rec["display_name"], rec["software_name"]),
 					"software_type":  softwareType,
 					"risk_level":     riskLevel,
+					"risk_band":      or(rec["risk_band"], ""),
+					"risk_score":     rec["risk_score"],
 					"category":       m.category,
 					"detection_type": "high_risk",
 					"host_count":     rec["host_count"],
@@ -1144,6 +1150,29 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		}
 		detections = kept
 	}
+
+	// ===== Rank by risk, not rarity alone (I4) =====
+	// Findings were appended in detection-type order with the outlier list
+	// sorted by host_count. Surface the most dangerous first: coarse triage
+	// level, then the persisted 0-100 risk score, then rarest, then name.
+	// Detections that name no software (built-in accounts, swarms) carry no
+	// risk_score, so they rank by level alone.
+	sort.SliceStable(detections, func(i, j int) bool {
+		di, dj := detections[i], detections[j]
+		ri, rj := levelRank[pyStr(di["risk_level"])], levelRank[pyStr(dj["risk_level"])]
+		if ri != rj {
+			return ri > rj
+		}
+		si, sj := asInt(di["risk_score"]), asInt(dj["risk_score"])
+		if si != sj {
+			return si > sj
+		}
+		hi, hj := asInt(di["host_count"]), asInt(dj["host_count"])
+		if hi != hj {
+			return hi < hj
+		}
+		return pyStr(di["software_name"]) < pyStr(dj["software_name"])
+	})
 
 	// ===== Summary =====
 	var high, medium, low int

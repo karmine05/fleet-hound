@@ -4507,11 +4507,18 @@ function renderShadowITTable(detections) {
     detections.forEach(detection => {
         const row = document.createElement('tr');
         row.onclick = () => showDetectionDetails(detection);
-        const riskClass = ['high','medium','low'].includes(detection.risk_level) ? detection.risk_level : 'low';
+        // I4: prefer the persisted 4-band risk (low/medium/high/critical) and
+        // the 0-100 score, coloured like the graph; fall back to the coarse
+        // triage level for detections that name no software (accounts, swarms).
+        const band = ['critical', 'high', 'medium', 'low'].includes(detection.risk_band) ? detection.risk_band : '';
+        const riskClass = band || (['high', 'medium', 'low'].includes(detection.risk_level) ? detection.risk_level : 'low');
+        const hasScore = band && detection.risk_score !== null && detection.risk_score !== undefined;
+        const riskLabel = band ? band.toUpperCase() : (detection.risk_level || '').toUpperCase();
+        const riskScoreTxt = hasScore ? ` &middot; ${Number(detection.risk_score)}` : '';
         row.innerHTML = `
             <td><strong>${escapeHtml(softwareTitle(detection))}</strong>${_shadowSeenLine(detection)}</td>
             <td class="text-sm" style="color: var(--text-secondary);">${escapeHtml(detection.software_type || 'Unknown')}</td>
-            <td><span class="badge badge-${riskClass}">${escapeHtml((detection.risk_level || '').toUpperCase())}</span></td>
+            <td><span class="badge badge-${riskClass}" title="${escapeHtml(detection.risk_reason || '')}">${escapeHtml(riskLabel)}${riskScoreTxt}</span></td>
             <td><span class="detection-category">${escapeHtml(detection.category || '')}</span></td>
             <td class="text-sm">${escapeHtml((detection.detection_type || '').replace('_', ' ').toUpperCase())}</td>
             <td>${Number(detection.host_count) || 0}</td>
@@ -4566,7 +4573,10 @@ function showDetectionDetails(detection) {
         graphId = 'software_' + detection.software_name;
     }
 
-    const safeRiskClass = ['high','medium','low'].includes(detection.risk_level) ? detection.risk_level : 'low';
+    const safeBand = ['critical', 'high', 'medium', 'low'].includes(detection.risk_band) ? detection.risk_band : '';
+    const safeRiskClass = safeBand || (['high', 'medium', 'low'].includes(detection.risk_level) ? detection.risk_level : 'low');
+    const safeRiskLabel = safeBand ? safeBand.toUpperCase() : (detection.risk_level || '').toUpperCase();
+    const safeScoreTxt = safeBand && detection.risk_score !== null && detection.risk_score !== undefined ? ` &middot; ${Number(detection.risk_score)}` : '';
     const platforms = (detection.platforms || []).filter(Boolean).map(escapeHtml).join(', ');
     const hostsHtml = (detection.affected_hosts || []).map(h => `<div style="padding: 1px 0;">&#8226; ${escapeHtml(h)}</div>`).join('');
     const usersList = detection.affected_users || [];
@@ -4581,7 +4591,7 @@ function showDetectionDetails(detection) {
         </div>
         <div class="detail-row">
             <div class="detail-label">Risk Level</div>
-            <div class="detail-value"><span class="badge badge-${safeRiskClass}">${escapeHtml((detection.risk_level || '').toUpperCase())}</span></div>
+            <div class="detail-value"><span class="badge badge-${safeRiskClass}">${escapeHtml(safeRiskLabel)}${safeScoreTxt}</span></div>
         </div>
         <div class="detail-row">
             <div class="detail-label">Risk Reason</div>
