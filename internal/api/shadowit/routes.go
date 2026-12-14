@@ -19,6 +19,7 @@ import (
 
 	"github.com/karmine05/fleet-hound/internal/app"
 	"github.com/karmine05/fleet-hound/internal/catalog"
+	"github.com/karmine05/fleet-hound/internal/enrich"
 	"github.com/karmine05/fleet-hound/internal/graphdb"
 	"github.com/karmine05/fleet-hound/internal/hostfilter"
 	"github.com/karmine05/fleet-hound/internal/httpx"
@@ -462,6 +463,9 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 
 	detections := []map[string]any{}
 	counter := 1
+	// shadowAISummary is the fleet AI footprint (per-host quantification, scope
+	// §4); nil when the shadow_ai detection did not run. Rides the response.
+	var shadowAISummary map[string]any
 
 	whitelist := d.Whitelist.Normalized()
 	teamClause, platformClause, whitelistClause := "", "", ""
@@ -1128,6 +1132,166 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		}
 	}
 
+	// ===== DETECTION 7: Shadow AI =====
+	// Software classified into an AI capability class (enrich.IsAICategory — the
+	// same vocabulary the risk scorer uses, so the two never disagree). The
+	// anomaly is a fleet-wide AI footprint: how many hosts, how many distinct AI
+	// tools, and the data-flow class (cloud LLM / coding agent / local model) —
+	// scope §4 "quantified per host". Risk rides the node's persisted risk band
+	// (an AI tool's capability already feeds its score); unscored nodes default
+	// to medium because an unmanaged AI tool sends prompts/credentials/code off-host.
+	if detectionTypeFilter == "all" || detectionTypeFilter == "shadow_ai" {
+		aiQuery := fmt.Sprintf(`
+                MATCH (s:Software)-[io:INSTALLED_ON]->(h:Host)
+                WHERE 1=1 %s
+                OPTIONAL MATCH (s)-[:IN_CATEGORY]->(cat:Category)
+                WITH s.name AS software_name,
+                     coalesce(s.display_name, s.name) AS display_name,
+                     s.last_version AS version,
+                     s.category AS db_category, s.wikidata_description AS db_desc,
+                     s.sources AS db_sources,
+                     s.risk_band AS ext_band, s.risk_score AS ext_score,
+                     coalesce(s.is_builtin, false) AS ext_builtin,
+                     s.vendor AS vendor,
+                     min(io.first_seen) AS first_seen,
+                     max(io.last_seen) AS last_seen,
+                     collect(DISTINCT io.source) AS channels,
+                     collect(DISTINCT cat.bucket) AS buckets,
+                     COUNT(DISTINCT h) AS host_count,
+                     COLLECT(DISTINCT h.hostname) AS hosts,
+                     COLLECT(DISTINCT h.platform) AS platforms
+                RETURN software_name, display_name, version, host_count, hosts, platforms,
+                       db_category, db_desc, db_sources, ext_band, ext_score, ext_builtin, buckets,
+                       vendor, first_seen, last_seen, channels
+                ORDER BY host_count DESC, display_name ASC
+            `, scope)
+		rows, err := d.DB.Query(ctx, aiQuery, filterParams)
+		if err != nil {
+			return 0, nil, fmt.Errorf("shadow-ai query: %w", err)
+		}
+		// One pass: keep the AI nodes, gather their users, and build the fleet
+		// footprint summary (per-host quantification, scope §4).
+		aiNames := make([]string, 0, len(rows))
+		type aiNode struct {
+			rec    map[string]any
+			subcat string
+			flow   string
+		}
+		var aiNodes []aiNode
+		aiHosts := map[string]struct{}{}
+		aiUserSet := map[string]struct{}{}
+		cloudFlow, agentFlow, localFlow := 0, 0, 0
+		for _, rec := range rows {
+			name := graphdb.AsString(rec["software_name"])
+			cats := stringsOf(rec["db_category"])
+			if catalog.IsSystemPackage(name, cats, stringsOf(rec["db_sources"])) {
+				continue
+			}
+			sub := mostSpecificAICategory(cats)
+			if sub == "" {
+				continue
+			}
+			flow := aiFlowClass(sub)
+			aiNodes = append(aiNodes, aiNode{rec, sub, flow})
+			aiNames = append(aiNames, name)
+			for _, hh := range stringsOf(rec["hosts"]) {
+				aiHosts[hh] = struct{}{}
+			}
+			switch flow {
+			case "cloud":
+				cloudFlow++
+			case "agent":
+				agentFlow++
+			default:
+				localFlow++
+			}
+		}
+		usersByName, err := h.usersBySoftware(ctx, aiNames, userScope, filterParams)
+		if err != nil {
+			return 0, nil, err
+		}
+		for _, n := range aiNodes {
+			for _, u := range stringsOf(usersByName[graphdb.AsString(n.rec["software_name"])]) {
+				aiUserSet[u] = struct{}{}
+			}
+		}
+		totalHostsRow, terr := d.DB.Single(ctx, "MATCH (h:Host) RETURN count(h) AS c", nil)
+		if terr != nil {
+			return 0, nil, fmt.Errorf("shadow-ai fleet total: %w", terr)
+		}
+
+		for _, n := range aiNodes {
+			rec := n.rec
+			name := graphdb.AsString(rec["software_name"])
+			hostCount := asInt(rec["host_count"])
+			users := usersOrEmpty(usersByName[name])
+			// Risk: persisted band wins (an AI tool's capability already feeds its
+			// score); unscored AI tools default to medium. Built-ins take the higher.
+			riskLevel := "medium"
+			riskReason := "Risk is MEDIUM: an AI tool sends prompts, credentials or code to a third-party API or a local model; an unmanaged install is an uncontrolled data flow."
+			if band, ok := rec["ext_band"].(string); ok {
+				if lvl, ok := extBandToLevel[band]; ok && (!truthy(rec["ext_builtin"]) || levelRank[lvl] > levelRank[riskLevel]) {
+					riskLevel = lvl
+					riskReason = fmt.Sprintf("Risk is %s from the persisted risk score (%s/100, band %s). An AI tool sends prompts, credentials or code to a third-party API or a local model.",
+						strings.ToUpper(riskLevel), pyStr(rec["ext_score"]), band)
+				}
+			}
+			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, hostCount) {
+				continue
+			}
+			if userCountFilter != "all" && countFilterRejects(userCountFilter, int64(len(users))) {
+				continue
+			}
+			softwareType := detectSoftwareType(name, stringsOf(rec["db_sources"]))
+			if softwareTypeFilter != "all" && softwareType != softwareTypeFilter {
+				continue
+			}
+			if !seenCutoff.IsZero() && !recentFirstSeen(rec["first_seen"], seenCutoff) {
+				continue
+			}
+			if riskFilter == "all" || riskFilter == riskLevel {
+				detections = append(detections, map[string]any{
+					"id":             fmt.Sprintf("shadow_ai_%d", counter),
+					"software_name":  rec["software_name"],
+					"display_name":   or(rec["display_name"], rec["software_name"]),
+					"software_type":  softwareType,
+					"risk_level":     riskLevel,
+					"risk_band":      or(rec["ext_band"], ""),
+					"risk_score":     rec["ext_score"],
+					"category":       "Shadow AI",
+					"db_category":    rec["db_category"],
+					"ai_subcategory": n.subcat,
+					"data_flow":      n.flow,
+					"detection_type": "shadow_ai",
+					"host_count":     rec["host_count"],
+					"affected_hosts": listOr(rec["hosts"]),
+					"affected_users": users,
+					"platforms":      listOr(rec["platforms"]),
+					"version":        or(rec["version"], "Unknown"),
+					"vendor":         or(rec["vendor"], ""),
+					"first_seen":     or(rec["first_seen"], ""),
+					"last_seen":      or(rec["last_seen"], ""),
+					"channels":       channelList(rec["channels"]),
+					"recommendation": fmt.Sprintf("Verify this AI tool is authorized. %s Installed on %d host(s); confirm a data-flow review before wider rollout.", aiFlowReason(n.flow), hostCount),
+					"details":        fmt.Sprintf("AI tool (%s, %s data flow) installed on %d host(s).", n.subcat, n.flow, hostCount),
+					"risk_reason":    riskReason,
+				})
+				counter++
+			}
+		}
+		// The footprint summary rides the response so the Fleet Posture Report can
+		// show a per-host AI footprint without re-deriving it.
+		shadowAISummary = map[string]any{
+			"ai_tool_count":   len(aiNodes),
+			"hosts_with_ai":   len(aiHosts),
+			"users_with_ai":   len(aiUserSet),
+			"fleet_hosts":     asInt(or(totalHostsRow["c"], 0)),
+			"cloud_llm_tools": cloudFlow,
+			"coding_agents":   agentFlow,
+			"local_models":    localFlow,
+		}
+	}
+
 	// ===== B1 software-side scope =====
 	// ?category/?family/?vendor/?kinds/?source narrow the detections to the
 	// scoped software names — the same resolver /api/graph/full uses. Rows
@@ -1209,7 +1373,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 	}
 	h.log().Info(fmt.Sprintf("Shadow IT scan (team: %s, platform: %s): %d detections", teamFilter, platformFilter, len(detections)))
 
-	return http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"summary":           summary,
 		"detections":        detections,
 		"risk_distribution": riskDistribution,
@@ -1219,7 +1383,11 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			"risk":           riskFilter,
 			"detection_type": detectionTypeFilter,
 		},
-	}, nil
+	}
+	if shadowAISummary != nil {
+		resp["shadow_ai_summary"] = shadowAISummary
+	}
+	return http.StatusOK, resp, nil
 }
 
 func usersOrEmpty(u []string) []string {
@@ -1227,6 +1395,58 @@ func usersOrEmpty(u []string) []string {
 		return []string{}
 	}
 	return u
+}
+
+// aiFlowClass buckets an AI tool's data flow (scope §4: "cloud LLM vs local
+// model vs coding agent"). It takes the matched AI subcategory (the specific
+// category that made this software an AI tool), not the parent "AI Tool"
+// bucket: a coding agent ships code, an LLM/chat tool sends prompts to a
+// third-party API, and anything else (local runtimes, image gen) is a local
+// model.
+func aiFlowClass(subcategory string) string {
+	switch subcategory {
+	case "AI Coding Agent", "AI Agent":
+		return "agent"
+	case "AI Assistant", "LLM":
+		return "cloud"
+	default:
+		return "local"
+	}
+}
+
+// aiFlowReason is the one-line why behind a data-flow class.
+func aiFlowReason(flow string) string {
+	switch flow {
+	case "cloud":
+		return "Cloud LLM / chat tool — prompts may leave the host to a third-party API."
+	case "agent":
+		return "AI coding agent — can read, write and ship code from the host."
+	default:
+		return "Local model / generative tool — runs on-host but still an unmanaged AI capability."
+	}
+}
+
+// mostSpecificAICategory returns the most specific AI category on a node, or ""
+// when it carries no AI category. A node's category list usually holds the
+// generic "AI Tool" plus a specific sub-class (AI Coding Agent, AI Assistant,
+// LLM, AI Agent, …); the sub-class is what says what the tool actually does, so
+// it wins over the generic parent for the data-flow classification. Specificity
+// order: coding agent > agent > assistant > LLM > ML > generative > plain AI.
+func mostSpecificAICategory(cats []string) string {
+	rank := map[string]int{
+		"AI Coding Agent": 7, "AI Agent": 6, "AI Assistant": 5,
+		"LLM": 4, "Machine Learning": 3, "Generative AI": 2, "AI Tool": 1,
+	}
+	best, bestRank := "", 0
+	for _, c := range cats {
+		if !enrich.IsAICategory(c) {
+			continue
+		}
+		if r, ok := rank[c]; ok && r > bestRank {
+			best, bestRank = c, r
+		}
+	}
+	return best
 }
 
 // sensitiveBucketOf returns the first security-sensitive derived bucket in

@@ -2366,6 +2366,46 @@ function renderPostureReport(meta, shadow, ooda, enrich) {
         parts.push(postureUnavailable('Shadow IT'));
     }
 
+    // ---- Shadow AI footprint (per-host, scope §4) ----
+    // Reads the shadow_ai_summary the detector computes plus the shadow_ai
+    // detections. Unavailable (endpoint down or no AI tools) never fakes zeros.
+    const aiSummary = shadow && shadow.shadow_ai_summary;
+    if (aiSummary && typeof aiSummary === 'object') {
+        const aiDets = (Array.isArray(shadow.detections) ? shadow.detections : [])
+            .filter((t) => t.detection_type === 'shadow_ai')
+            .sort((a, b) => (b.host_count || 0) - (a.host_count || 0))
+            .slice(0, 8);
+        let aiRows = '';
+        for (const t of aiDets) {
+            aiRows += '<tr>' +
+                `<td>${escapeHtml(t.display_name)}</td>` +
+                `<td>${escapeHtml(t.ai_subcategory || '—')}</td>` +
+                `<td>${escapeHtml(t.data_flow || '—')}</td>` +
+                `<td class="num">${postureNum(t.host_count)}</td>` +
+                `<td>${escapeHtml(t.risk_level || '—')}</td></tr>`;
+        }
+        const fleet = postureNum(aiSummary.fleet_hosts);
+        const withAi = postureNum(aiSummary.hosts_with_ai);
+        const pct = aiSummary.fleet_hosts > 0
+            ? Math.round((aiSummary.hosts_with_ai / aiSummary.fleet_hosts) * 1000) / 10
+            : null;
+        parts.push('<section class="posture-section"><h3>Shadow AI</h3><dl class="posture-grid">' +
+            `<div><dt>AI tools</dt><dd>${postureNum(aiSummary.ai_tool_count)}</dd></div>` +
+            `<div><dt>Hosts with AI</dt><dd>${withAi} / ${fleet}` +
+            (pct != null ? ` (${pct}%)` : '') + '</dd></div>' +
+            `<div><dt>Users with AI</dt><dd>${postureNum(aiSummary.users_with_ai)}</dd></div>` +
+            `<div><dt>Cloud LLM / chat</dt><dd>${postureNum(aiSummary.cloud_llm_tools)}</dd></div>` +
+            `<div><dt>AI coding agents</dt><dd>${postureNum(aiSummary.coding_agents)}</dd></div>` +
+            `<div><dt>Local models</dt><dd>${postureNum(aiSummary.local_models)}</dd></div>` +
+            '</dl>' +
+            (aiRows ? '<h4>Widest AI footprint</h4><table class="posture-table"><thead><tr>' +
+                '<th>Tool</th><th>Class</th><th>Data flow</th><th class="num">Hosts</th><th>Risk</th>' +
+                '</tr></thead><tbody>' + aiRows + '</tbody></table>' : '') +
+            '</section>');
+    } else {
+        parts.push(postureUnavailable('Shadow AI'));
+    }
+
     // ---- Autonomy (OODA loop) ----
     if (ooda) {
         const lc = ooda.last_cycle || {};
@@ -4617,6 +4657,12 @@ function showDetectionDetails(detection) {
             <div class="detail-label">Detection Type</div>
             <div class="detail-value">${escapeHtml((detection.detection_type || '').replace('_', ' '))}</div>
         </div>
+        ${detection.detection_type === 'shadow_ai' ? `
+        <div class="detail-row">
+            <div class="detail-label">AI Class / Data Flow</div>
+            <div class="detail-value">${escapeHtml(detection.ai_subcategory || '—')} ·
+                <span class="tag">${escapeHtml(detection.data_flow || '—')}</span></div>
+        </div>` : ''}
         <div class="detail-row">
             <div class="detail-label">Version</div>
             <div class="detail-value">${escapeHtml(detection.version)}</div>

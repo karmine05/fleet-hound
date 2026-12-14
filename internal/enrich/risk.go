@@ -42,6 +42,12 @@ type softwareRiskInput struct {
 	fleetHosts int64    // total hosts in the fleet, for the rarity ratio
 }
 
+// aiCategories is the AI capability vocabulary (scope §4). It is the single
+// source for both the AI capability row below and IsAICategory, so the Shadow
+// AI detector and the risk scorer can never disagree on what counts as an AI
+// tool.
+var aiCategories = []string{"AI Tool", "AI Assistant", "AI Coding Agent", "AI Agent", "LLM", "Machine Learning", "Generative AI"}
+
 // capabilityByCategory maps the taxonomy onto risk classes (scope §4). The
 // highest capability across a node's categories wins, so a sub-category
 // (Password Manager, 80) always beats its parent (Security Tool, 35) without
@@ -56,7 +62,7 @@ var capabilityByCategory = []struct {
 	{[]string{"Wallet", "Crypto"}, 85, "crypto wallet — holds transferable assets"},
 	{[]string{"Password Manager"}, 80, "password vault — holds credentials"},
 	{[]string{"Tunneling"}, 80, "network tunneling — can exfiltrate data or bypass controls"},
-	{[]string{"AI Tool", "AI Assistant", "AI Coding Agent", "AI Agent", "LLM", "Machine Learning", "Generative AI"}, 65, "AI tool — sends prompts, credentials or code to a third-party API or local model"},
+	{aiCategories, 65, "AI tool — sends prompts, credentials or code to a third-party API or local model"},
 	{[]string{"VPN", "Privacy Tool"}, 65, "VPN / privacy tool — reroutes traffic"},
 	{[]string{"Cloud Storage"}, 60, "cloud storage — moves data off-host"},
 	{[]string{"FTP Client"}, 60, "FTP client — moves data off-host"},
@@ -72,10 +78,12 @@ var capabilityByCategory = []struct {
 	{[]string{"Browser"}, 25, "browser"},
 }
 
-// softwareCapability returns the highest capability score across the node's
+// SoftwareCapability returns the highest capability score across the node's
 // categories and the detail of the class that set it. Unmapped categories
 // (Application, Productivity, Media, Design, Utility) are general-purpose: 25.
-func softwareCapability(cats []string) (int64, string) {
+// Exported so the Shadow IT detector can quantify an AI footprint (scope §4:
+// "quantified per host") without duplicating the capability table.
+func SoftwareCapability(cats []string) (int64, string) {
 	best := int64(25)
 	detail := "general-purpose application"
 	for _, e := range capabilityByCategory {
@@ -92,6 +100,21 @@ func softwareCapability(cats []string) (int64, string) {
 		}
 	}
 	return best, detail
+}
+
+// IsAICategory reports whether a category names an AI class — the software
+// that sends prompts, credentials or code to a third-party API or a local
+// model. It reads aiCategories, the same slice the AI capability row uses, so
+// the Shadow AI detector and the risk scorer can never disagree on what counts
+// as an AI tool.
+func IsAICategory(category string) bool {
+	cl := strings.ToLower(strings.TrimSpace(category))
+	for _, m := range aiCategories {
+		if cl == strings.ToLower(m) {
+			return true
+		}
+	}
+	return false
 }
 
 // softwareRiskBand is extintel's riskBand (score.go) verbatim: the bands must
@@ -119,7 +142,7 @@ func ScoreSoftware(in softwareRiskInput) riskResult {
 	}
 
 	// Capability — what it can do.
-	cap, capDetail := softwareCapability(in.categories)
+	cap, capDetail := SoftwareCapability(in.categories)
 	add("capability:"+strings.ToLower(strings.ReplaceAll(capDetail, " ", "-")), cap, capDetail)
 
 	// Trust — is the publisher resolved? A vendor written by a trusted source
