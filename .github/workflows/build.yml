@@ -42,6 +42,16 @@ jobs:
           docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.10.0@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb
           -S warning start.sh stop.sh scripts/ensure_memgraph_user.sh
 
+      - name: JS lint (no undefined identifiers)
+        # Catches refactors that leave stale variable references in the web UI
+        # (e.g. a wrapper swapped to rest args while its body still names the
+        # old parameter — shipped once as "ReferenceError: data is not defined").
+        # Pinned image digest, not a third-party action.
+        run: >
+          docker run --rm -v "$PWD:/mnt:ro" -w /mnt node@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
+          npx --yes eslint@8.57.0 --no-eslintrc --env browser,es2022 --parser-options '{"ecmaVersion":2022}' --global d3
+          --rule '{"no-undef":"error"}' webviz/static/app.js webviz/static/boot.js
+
       - name: Build images
         run: |
           docker build -t fleet-hound-webviz:ci .
