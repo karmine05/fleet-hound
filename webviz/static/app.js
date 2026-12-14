@@ -2344,10 +2344,10 @@ const SessionLabelScope = (function () {
 // query params, the chip rail renders it, the graph reloads on change.
 const SoftwareScope = (function () {
     const KEY = 'fleethound.softwareScope';
-    const FIELDS = ['category', 'family', 'vendor', 'kinds', 'source'];
+    const FIELDS = ['category', 'family', 'vendor', 'kinds', 'source', 'risk_bands'];
     let listeners = [];
     function read() {
-        const out = { category: '', family: '', vendor: '', kinds: '', source: '' };
+        const out = { category: '', family: '', vendor: '', kinds: '', source: '', risk_bands: '' };
         try {
             const raw = sessionStorage.getItem(KEY);
             if (raw) {
@@ -2375,7 +2375,7 @@ const SoftwareScope = (function () {
         get() { return read(); },
         set(patch) { write(Object.assign(read(), patch)); },
         clearField(field) { const s = read(); s[field] = ''; write(s); },
-        clear() { write({ category: '', family: '', vendor: '', kinds: '', source: '' }); },
+        clear() { write({ category: '', family: '', vendor: '', kinds: '', source: '', risk_bands: '' }); },
         isActive() { return FIELDS.some((f) => read()[f]); },
         subscribe(fn) {
             listeners.push(fn);
@@ -2502,7 +2502,7 @@ if (document.readyState !== 'loading') {
 const _SCOPE_FIELD_LABELS = {
     label: 'label', category: 'category', family: 'family',
     vendor: 'vendor', kinds: 'kinds', source: 'source',
-    team: 'team', platform: 'platform',
+    team: 'team', platform: 'platform', risk_bands: 'risk',
 };
 
 function _initScopeRail() {
@@ -2603,6 +2603,33 @@ if (document.readyState !== 'loading') {
     _initScopeRail();
 } else {
     document.addEventListener('DOMContentLoaded', _initScopeRail);
+}
+
+// The graph toolbar's risk-band select mirrors SoftwareScope.risk_bands.
+// Writing the field drives the resolver (?risk_bands=), the scope-rail chip,
+// the #scope= hash and saved views for free; a software-scope change already
+// schedules a graph refresh via SoftwareScope.subscribe.
+function _initRiskScope() {
+    const sel = document.getElementById('risk-filter');
+    if (!sel || sel.dataset.riskWired) return;
+    sel.dataset.riskWired = '1';
+    const sync = () => {
+        const v = SoftwareScope.get().risk_bands || 'all';
+        for (const opt of sel.options) {
+            if (opt.value === v) { sel.value = v; return; }
+        }
+        sel.value = 'all';
+    };
+    sel.addEventListener('change', () => {
+        SoftwareScope.set({ risk_bands: sel.value === 'all' ? '' : sel.value });
+    });
+    SoftwareScope.subscribe(sync);
+    sync();
+}
+if (document.readyState !== 'loading') {
+    _initRiskScope();
+} else {
+    document.addEventListener('DOMContentLoaded', _initRiskScope);
 }
 
 // ========================================

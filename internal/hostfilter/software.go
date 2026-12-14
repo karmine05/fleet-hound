@@ -75,6 +75,29 @@ func ResolveSoftwareScope(ctx context.Context, db SoftwareQuerier, q url.Values)
 			return nil, nil, false, cerr
 		}
 	}
+	// ?risk_bands=critical,high[,unassessed] narrows to software whose stored
+	// extintel risk_band is one of the named bands; "unassessed" matches
+	// software with no band. (Distinct from shadow-it's detection-level
+	// ?risk, which filters computed detections, not stored node properties.)
+	if rbRaw := strings.TrimSpace(q.Get("risk_bands")); rbRaw != "" && !strings.EqualFold(rbRaw, "all") {
+		bands := make([]string, 0, 4)
+		hasUnassessed := false
+		for _, b := range csvSplit(rbRaw) {
+			if strings.EqualFold(b, "unassessed") {
+				hasUnassessed = true
+				continue
+			}
+			bands = append(bands, strings.ToLower(b))
+		}
+		if len(bands) > 0 || hasUnassessed {
+			if cerr := collect("MATCH (s:Software) "+
+				"WHERE s.risk_band IN $bands OR ($unassessed AND s.risk_band IS NULL) "+
+				"RETURN DISTINCT s.name AS name",
+				map[string]any{"bands": bands, "unassessed": hasUnassessed}); cerr != nil {
+				return nil, nil, false, cerr
+			}
+		}
+	}
 	if len(sets) == 0 {
 		return nil, nil, false, nil
 	}
