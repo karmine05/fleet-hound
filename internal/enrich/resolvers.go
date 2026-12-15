@@ -42,13 +42,16 @@ type enrichMeta struct {
 
 const (
 	vscodeQueryURL      = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery"
-	homebrewFormURL     = "https://formulae.brew.sh/api/formula/"
 	caskIndexURL        = "https://formulae.brew.sh/api/cask.json"
 	caskIndexFile       = "cask_index.json"
 	caskIndexTTL        = 24 * time.Hour
 	caskMaxDownload     = 48 << 20 // 48 MB guard; the real index is ~20 MB
 	caskDownloadTimeout = 120 * time.Second
 )
+
+// homebrewFormURL is a var (not const) so tests can point it at an httptest
+// server; production value unchanged.
+var homebrewFormURL = "https://formulae.brew.sh/api/formula/"
 
 // resolved is a resolver hit: description, gated categories and meta.
 type resolved struct {
@@ -208,7 +211,12 @@ func fetchHomebrewFormula(ctx context.Context, token string, client *http.Client
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return resolved{}, false // definitive miss: source up, formula absent
+		// Definitive item miss: the CDN answered, the formula just is not in
+		// core. That still proves reachability, so record it — a source that
+		// only ever 404s (vendor-tap names) must read as healthy, never as
+		// "not seen yet" on the panel.
+		srcMarkOK("homebrew_formula")
+		return resolved{}, false
 	}
 	if resp.StatusCode != http.StatusOK {
 		srcMarkError("homebrew_formula", fmt.Sprintf("HTTP %d", resp.StatusCode))

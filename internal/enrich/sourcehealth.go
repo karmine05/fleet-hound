@@ -9,9 +9,11 @@ package enrich
 //
 // The health convention mirrors the resolvers' own transient/miss split:
 //   - a protocol-valid response (HTTP 200 with a parseable body) is healthy;
-//   - a definitive miss (404 / other 4xx — the source is reachable, the item
-//     simply is not there) is NEUTRAL and leaves health untouched;
-//   - network errors, timeouts, 5xx, 429s and unparseable bodies are failures.
+//   - a definitive item miss (404 — the source answered, the item simply is
+//     not there) records reachability as healthy: a source that only ever
+//     404s must not read as "not seen yet";
+//   - network errors, timeouts, other 4xx, 5xx, 429s and unparseable bodies
+//     are failures.
 //
 // A source is "down" after downAfterFailures consecutive failures and merely
 // "degraded" while it is still recovering. Cached-index sources (cask, winget)

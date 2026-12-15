@@ -779,16 +779,18 @@ func runCycle(ctx context.Context, db *graphdb.DB, st *sharedStatus, o Options, 
 		}
 	}
 
-	// Phase 2 — Orient: wake the enricher and the extension worker.
+	// Phase 2 — Orient: wake the extension worker. The enricher is
+	// deliberately NOT triggered here: its trigger runs a forced pass that
+	// bypasses the 7-day miss cooldown, so an automatic touch every cycle
+	// re-queried the same unresolvable names forever (ten formula 404s had
+	// accumulated 547 attempts). The enricher has its own interval timer;
+	// the forced pass stays a human "Run now" action.
 	st.setPhase("orient")
 	phaseStarted = time.Now()
 	var orientErrs []string
-	for _, t := range [][2]string{{"enricher", o.EnricherTriggerPath}, {"extension", o.ExtensionTriggerPath}} {
-		if t[1] == "" {
-			continue
-		}
-		if err := touch(t[1]); err != nil {
-			msg := fmt.Sprintf("%s trigger failed: %v", t[0], err)
+	if o.ExtensionTriggerPath != "" {
+		if err := touch(o.ExtensionTriggerPath); err != nil {
+			msg := fmt.Sprintf("extension trigger failed: %v", err)
 			orientErrs = append(orientErrs, msg)
 			slog.Warn("ooda: " + msg)
 		}

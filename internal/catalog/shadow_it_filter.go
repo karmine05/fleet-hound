@@ -563,6 +563,17 @@ func IsSystemPackage(name string, dbCategories []string, sources []string) bool 
 	if IsLinuxPackageOnly(sources) && !IncludeLinuxPackages() {
 		return true
 	}
+	// Extension-only sources are never suppressed on their own: the name
+	// patterns below are written for CLI/Linux/Windows packages and
+	// false-positive on publisher.name extension keys — "llvm-vs-code-
+	// extensions.vscode-clangd" matched the llvm toolchain branch and
+	// "saoudrizwan.claude-dev" the -dev suffix branch, silently excluding
+	// both real products from enrichment (Dec 2026 census). Mixed sources
+	// still classify: the rule is subset, not intersection.
+	sset := normSources(sources)
+	if len(sset) > 0 && subset(sset, ExtensionSources) {
+		return false
+	}
 	nm := pyStrip(strings.ToLower(name))
 	// python: not any(c.isalnum() for c in nm)
 	if !strings.ContainsFunc(nm, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
