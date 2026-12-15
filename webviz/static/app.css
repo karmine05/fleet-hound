@@ -1205,6 +1205,247 @@ textarea {
     background: linear-gradient(90deg, var(--accent) 50%, var(--signal) 50%);
 }
 
+/* ---- snapshot picker (searchable popover) ----
+   1,500+ snapshots make a native <select> unusable. The From/To triggers
+   show the chosen interval compactly; one shared popover adds search,
+   quick presets, day-grouped rows, and per-snapshot deltas. Colors match
+   the timeline: FROM = accent, TO = signal. */
+.snap-picker-trigger {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 10px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out),
+                border-color var(--dur-fast) var(--ease-out);
+}
+.snap-picker-to { border-left-color: var(--signal); }
+.snap-picker-trigger:hover:not(:disabled) {
+    background: var(--bg-elevated);
+    border-color: var(--border-hover);
+}
+.snap-picker-trigger:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+.snap-picker-trigger.is-open { border-color: var(--accent); }
+.snap-picker-trigger:disabled { opacity: 0.55; cursor: default; }
+.snap-picker-role {
+    flex: 0 0 auto;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    color: var(--text-tertiary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 2px 5px;
+}
+.snap-picker-from .snap-picker-role { color: var(--accent); }
+.snap-picker-to .snap-picker-role { color: var(--signal); }
+.snap-picker-value {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+.snap-picker-main {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.snap-picker-sub {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.snap-picker-empty { font-size: var(--text-sm); color: var(--text-tertiary); }
+.snap-picker-caret {
+    flex: 0 0 auto;
+    color: var(--text-tertiary);
+    font-size: 11px;
+    transition: transform var(--dur-fast) var(--ease-out);
+}
+.snap-picker-trigger.is-open .snap-picker-caret { transform: rotate(180deg); }
+.snap-picker-swap {
+    display: flex;
+    justify-content: center;
+    margin: 6px 0;
+}
+
+.snap-popover {
+    position: fixed;
+    width: 400px;
+    max-height: min(560px, 70vh);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-lg);
+    padding: var(--space-3);
+    z-index: 130;
+}
+.snap-popover[hidden] { display: none; }
+.snap-pop-search {
+    width: 100%;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+    padding: 7px 10px;
+    font: inherit;
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-2);
+}
+.snap-pop-search:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    border-color: var(--accent);
+}
+.snap-pop-presets {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: var(--space-2);
+}
+.snap-pop-preset {
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-out),
+                border-color var(--dur-fast) var(--ease-out);
+}
+.snap-pop-preset:hover {
+    color: var(--text-primary);
+    border-color: var(--border-hover);
+    background: var(--accent-muted);
+}
+.snap-pop-meta {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+    margin-bottom: 4px;
+}
+.snap-pop-list {
+    overflow-y: auto;
+    min-height: 0;
+}
+.snap-pop-day {
+    position: sticky;
+    top: 0;
+    background: var(--bg-secondary);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+    padding: 6px 2px 3px;
+    border-bottom: 1px solid var(--border);
+}
+.snap-pop-row {
+    display: block;
+    width: 100%;
+    background: none;
+    border: none;
+    border-left: 2px solid transparent;
+    border-radius: 0 4px 4px 0;
+    padding: 5px 8px;
+    text-align: left;
+    cursor: pointer;
+}
+.snap-pop-row:hover { background: var(--bg-tertiary); }
+.snap-pop-row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+.snap-pop-row.is-from {
+    border-left-color: var(--accent);
+    background: var(--accent-muted);
+}
+.snap-pop-row.is-to { border-left-color: var(--signal); }
+.snap-pop-row.is-from.is-to {
+    background: linear-gradient(90deg, var(--accent-muted) 50%, transparent 50%);
+}
+.snap-pop-line1 {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+.snap-pop-time {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--text-primary);
+}
+.snap-pop-age { font-size: 11px; color: var(--text-tertiary); }
+.snap-pop-marks {
+    margin-left: auto;
+    display: flex;
+    gap: 4px;
+}
+.snap-pop-mark {
+    font-family: var(--font-mono);
+    font-size: 8px;
+    letter-spacing: 0.1em;
+    padding: 1px 5px;
+    border-radius: 3px;
+    border: 1px solid;
+}
+.snap-pop-mark.is-from {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-muted);
+}
+.snap-pop-mark.is-to {
+    color: var(--signal);
+    border-color: var(--signal);
+}
+.snap-pop-line2 {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-top: 1px;
+}
+.snap-pop-counts { font-size: 11px; color: var(--text-secondary); }
+.snap-pop-delta {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+}
+.snap-pop-none {
+    padding: 16px 8px;
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+    text-align: center;
+}
+.snap-pop-foot {
+    padding: 6px 4px 2px;
+    font-size: 10px;
+    color: var(--text-tertiary);
+    border-top: 1px solid var(--border);
+}
+
 /* ---- diff delta ribbon ---- */
 .delta-ribbon {
     display: grid;

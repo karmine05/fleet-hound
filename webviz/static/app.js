@@ -5456,13 +5456,11 @@ function renderSnapshotTimeline(snaps) {
     _syncTimelineSelection();
 }
 
-function _syncTimelineSelection() {
+function _syncTimelineSelection(reveal) {
     const track = document.getElementById('timeline-track');
-    const fromSel = document.getElementById('diff-from-select');
-    const toSel = document.getElementById('diff-to-select');
     if (!track) return;
-    const from = fromSel ? fromSel.value : '';
-    const to = toSel ? toSel.value : '';
+    const from = _diffSelection.from;
+    const to = _diffSelection.to;
     Array.from(track.children).forEach((el) => {
         const snap = _timelineSnaps[Number(el.dataset.index)];
         const slug = snap ? (snap.slug || snap.ts) : '';
@@ -5471,13 +5469,17 @@ function _syncTimelineSelection() {
         el.classList.toggle('is-from', isFrom);
         el.classList.toggle('is-to', isTo);
         el.setAttribute('aria-selected', isFrom || isTo ? 'true' : 'false');
+        // Picker/swap selections should bring the interval into view;
+        // timeline clicks and arrow-key nav already scroll to the focused
+        // bar, so they pass reveal=false and don't get re-centered.
+        if (reveal && isFrom) {
+            el.scrollIntoView({ block: 'nearest', inline: 'center' });
+        }
     });
 }
 
 function _pickTimelineSnapshot(index) {
-    const fromSel = document.getElementById('diff-from-select');
-    const toSel = document.getElementById('diff-to-select');
-    if (!fromSel || !toSel || !_timelineSnaps[index]) return;
+    if (!_timelineSnaps[index]) return;
     // Diff this snapshot against the next newer one. Clicking the
     // newest point has no "after", so it diffs the previous snapshot
     // into it — the interval ending at the click, never a self-diff.
@@ -5487,62 +5489,423 @@ function _pickTimelineSnapshot(index) {
         newer = _timelineSnaps[index];
         older = _timelineSnaps[index - 1] || newer;
     }
-    fromSel.value = older.slug || older.ts;
-    toSel.value = newer.slug || newer.ts;
-    _syncTimelineSelection();
+    _diffSelection = { from: _snapKey(older), to: _snapKey(newer) };
+    _renderPickerTrigger('from');
+    _renderPickerTrigger('to');
+    _syncTimelineSelection(false);
     runDiff();
 }
 
-function _populateSnapshotPickers(snaps) {
-    const fromSel = document.getElementById('diff-from-select');
-    const toSel = document.getElementById('diff-to-select');
-    if (!fromSel || !toSel) return;
-    fromSel.innerHTML = '';
-    toSel.innerHTML = '';
-    if (!snaps || snaps.length === 0) {
-        const opt = document.createElement('option');
-        opt.value = '';
-        opt.textContent = 'No snapshots yet';
-        fromSel.appendChild(opt.cloneNode(true));
-        toSel.appendChild(opt);
+// ---- snapshot picker (searchable popover) ----
+// A native <select> holding 1,500+ raw ISO timestamps is unusable, so the
+// From/To pickers are trigger buttons opening one shared popover: search
+// (date, time, age, counts), quick presets, and day-grouped rows carrying
+// each snapshot's delta against the previous run. _diffSelection {from,to}
+// (slugs) is the single source of truth for the interval; the timeline,
+// the swap button, and Compute diff all read from it.
+let _snapList = [];                    // newest first; derived: dayLabel/hay/deltaHtml
+let _diffSelection = { from: '', to: '' };
+let _popRole = null;                   // 'from' | 'to' | null — open popover owner
+let _popRows = [];                     // snapshots behind the rendered rows
+let _diffAutoTimer = null;
+const _SNAP_ROW_CAP = 150;             // platform convention: cap lists, push search
+
+const _snapTimeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+const _snapDateFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const _snapMonthFmt = new Intl.DateTimeFormat(undefined, { month: 'long' });
+const _snapDayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+const _snapDayFmtYear = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+function _snapKey(s) { return s.slug || s.ts; }
+
+function _snapDayLabel(iso) {
+    const d = new Date(iso);
+    const now = new Date();
+    const startOf = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const dayDiff = Math.round((startOf(now) - startOf(d)) / 86400000);
+    if (dayDiff === 0) return 'Today';
+    if (dayDiff === 1) return 'Yesterday';
+    return d.getFullYear() === now.getFullYear() ? _snapDayFmt.format(d) : _snapDayFmtYear.format(d);
+}
+
+// Compact counts for rows: "35 hosts · 126 users · 3.6k software".
+function _snapCounts(s) {
+    return HOUND.fmt.int(s.hosts) + ' hosts · ' + HOUND.fmt.int(s.users)
+        + ' users · ' + HOUND.fmt.compact(s.software) + ' software';
+}
+
+// "Δ vs previous run" chip — neutral tone on purpose: added and removed
+// are both findings here, neither is inherently good news.
+function _snapDeltaHtml(s, older) {
+    if (!older) return '';
+    const parts = [];
+    const dh = Number(s.hosts || 0) - Number(older.hosts || 0);
+    const du = Number(s.users || 0) - Number(older.users || 0);
+    const ds = Number(s.software || 0) - Number(older.software || 0);
+    if (dh) parts.push((dh > 0 ? '+' : '') + dh + ' hosts');
+    if (du) parts.push((du > 0 ? '+' : '') + du + ' users');
+    if (ds) parts.push((ds > 0 ? '+' : '') + ds + ' software');
+    if (!parts.length) return '';
+    return '<span class="snap-pop-delta" title="vs the previous snapshot">Δ '
+        + escapeHtml(parts.join(' · ')) + '</span>';
+}
+
+// Local calendar date, zero-padded. The haystack and the numeric-token
+// date check must use the LOCAL date, not s.ts.slice(0, 10): an operator
+// in UTC-5 looking at "Sun, Dec 13 23:54" (04:54Z on Dec 14) searches
+// "dec 13", not the UTC date.
+function _snapLocalDate(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+// Search haystack built from date fragments only — never the raw ts with
+// microseconds or the slug, where a stray "14" inside fractional seconds
+// would make "dec 14" match the wrong day. Local date forms ("Dec 14",
+// "December") match what the rows display; counts keep their units so
+// "3640 software" hits but "3640" alone doesn't match a random number.
+function _snapHay(s) {
+    const d = new Date(s.ts);
+    return (_snapLocalDate(d) + ' ' + _snapDateFmt.format(d) + ' ' + _snapMonthFmt.format(d) + ' '
+        + _snapDayLabel(s.ts) + ' ' + _snapTimeFmt.format(d) + ' '
+        + HOUND.fmt.relativeTime(s.ts) + ' '
+        + s.hosts + ' hosts ' + s.users + ' users ' + s.software + ' software ' + s.edges + ' edges'
+        ).toLowerCase();
+}
+
+// Purely numeric tokens ("14", "3640") are ambiguous — they would match
+// any clock time or count containing those digits, so "dec 14" would drag
+// in every snapshot taken at 10:14. They only match in date context (the
+// local ISO date) or count context ("3640 software"); everything else is
+// a plain substring of the haystack.
+const _SNAP_NUMERIC_TOKEN = /^\d+$/;
+
+function _snapHayMatch(s, tokens) {
+    const hay = s.hay;
+    const dateLocal = _snapLocalDate(new Date(s.ts));
+    return tokens.every((t) => {
+        if (_SNAP_NUMERIC_TOKEN.test(t)) {
+            if (dateLocal.indexOf(t) !== -1) return true;
+            return ['hosts', 'users', 'software', 'edges'].some(
+                (u) => hay.indexOf(' ' + t + ' ' + u) !== -1);
+        }
+        return hay.indexOf(t) !== -1;
+    });
+}
+
+function _snapBySlug(slug) {
+    for (let i = 0; i < _snapList.length; i++) {
+        if (_snapKey(_snapList[i]) === slug) return _snapList[i];
+    }
+    return null;
+}
+
+// Quick presets: newest snapshot at or before the cutoff. Falls back to
+// the oldest snapshot when the fleet's history is shorter than the span.
+function _resolvePreset(kind) {
+    if (!_snapList.length) return null;
+    if (kind === 'latest') return _snapList[0];
+    if (kind === 'oldest') return _snapList[_snapList.length - 1];
+    const cutoff = Date.now() - (kind === '24h' ? 86400000 : 7 * 86400000);
+    for (let i = 0; i < _snapList.length; i++) {
+        if (new Date(_snapList[i].ts).getTime() <= cutoff) return _snapList[i];
+    }
+    return _snapList[_snapList.length - 1];
+}
+
+function _renderPickerTrigger(role) {
+    const trigger = document.getElementById(role === 'from' ? 'diff-from-picker' : 'diff-to-picker');
+    if (!trigger) return;
+    const valueEl = trigger.querySelector('.snap-picker-value');
+    if (!valueEl) return;
+    const s = _snapBySlug(_diffSelection[role]);
+    if (!s) {
+        valueEl.innerHTML = '<span class="snap-picker-empty">'
+            + (_snapList.length ? 'Not selected' : 'No snapshots yet') + '</span>';
         return;
     }
-    snaps.forEach(s => {
-        const o = document.createElement('option');
-        o.value = s.slug || s.ts;
-        o.textContent = `${s.ts} — ${s.hosts}h ${s.users}u ${s.software}s`;
-        fromSel.appendChild(o.cloneNode(true));
-        toSel.appendChild(o);
-    });
-    // Default: from = previous (idx 1), to = latest (idx 0).
-    toSel.selectedIndex = 0;
-    fromSel.selectedIndex = Math.min(1, snaps.length - 1);
+    const d = new Date(s.ts);
+    const main = _snapDateFmt.format(d) + ', ' + _snapTimeFmt.format(d);
+    const sub = HOUND.fmt.relativeTime(s.ts) + ' · ' + HOUND.fmt.int(s.hosts)
+        + ' hosts · ' + HOUND.fmt.compact(s.software) + ' software';
+    valueEl.innerHTML = '<span class="snap-picker-main">' + escapeHtml(main) + '</span>'
+        + '<span class="snap-picker-sub">' + escapeHtml(sub) + '</span>';
+}
 
-    renderSnapshotTimeline(snaps);
-    // The pickers are the source of truth for the interval; keep the
-    // timeline marks in sync when they change.
-    if (!fromSel.dataset.timelineWired) {
-        fromSel.dataset.timelineWired = '1';
-        fromSel.addEventListener('change', _syncTimelineSelection);
-        toSel.addEventListener('change', _syncTimelineSelection);
+function _ensurePopover() {
+    let pop = document.getElementById('snap-popover');
+    if (pop) return pop;
+    pop = document.createElement('div');
+    pop.id = 'snap-popover';
+    pop.className = 'snap-popover';
+    pop.hidden = true;
+    pop.innerHTML =
+        '<input type="search" class="snap-pop-search" aria-label="Filter snapshots" '
+        + 'placeholder="Filter — date, time, age, counts…" autocomplete="off" spellcheck="false">'
+        + '<div class="snap-pop-presets" role="group" aria-label="Quick picks">'
+        + '<button type="button" class="snap-pop-preset" data-preset="latest">Latest</button>'
+        + '<button type="button" class="snap-pop-preset" data-preset="24h">−24h</button>'
+        + '<button type="button" class="snap-pop-preset" data-preset="7d">−7d</button>'
+        + '<button type="button" class="snap-pop-preset" data-preset="oldest">Oldest</button>'
+        + '</div>'
+        + '<div class="snap-pop-meta" aria-live="polite"></div>'
+        + '<div class="snap-pop-list" role="listbox" aria-label="Snapshots, newest first"></div>'
+        + '<div class="snap-pop-foot" hidden></div>';
+    document.body.appendChild(pop);
+    return pop;
+}
+
+function _renderPopoverList() {
+    const pop = document.getElementById('snap-popover');
+    if (!pop) return;
+    const list = pop.querySelector('.snap-pop-list');
+    const meta = pop.querySelector('.snap-pop-meta');
+    const foot = pop.querySelector('.snap-pop-foot');
+    const query = (pop.querySelector('.snap-pop-search').value || '').trim().toLowerCase();
+    const tokens = query.split(/\s+/).filter(Boolean);
+    const matches = tokens.length
+        ? _snapList.filter((s) => _snapHayMatch(s, tokens))
+        : _snapList;
+    _popRows = matches.slice(0, _SNAP_ROW_CAP);
+    if (meta) {
+        meta.textContent = tokens.length
+            ? matches.length + ' of ' + _snapList.length + ' match'
+            : _snapList.length + ' snapshots · newest first';
     }
+    let html = '';
+    let lastDay = null;
+    _popRows.forEach((s, i) => {
+        if (s.dayLabel !== lastDay) {
+            html += '<div class="snap-pop-day" role="presentation">' + escapeHtml(s.dayLabel) + '</div>';
+            lastDay = s.dayLabel;
+        }
+        const key = _snapKey(s);
+        const isFrom = key === _diffSelection.from;
+        const isTo = key === _diffSelection.to;
+        const marks = (isFrom ? '<span class="snap-pop-mark is-from">FROM</span>' : '')
+            + (isTo ? '<span class="snap-pop-mark is-to">TO</span>' : '');
+        html += '<button type="button" role="option" aria-selected="' + (isFrom || isTo ? 'true' : 'false') + '"'
+            + ' title="' + escapeHtml(s.ts) + '"'
+            + ' class="snap-pop-row' + (isFrom ? ' is-from' : '') + (isTo ? ' is-to' : '') + '"'
+            + ' data-index="' + i + '">'
+            + '<span class="snap-pop-line1">'
+            + '<span class="snap-pop-time">' + escapeHtml(_snapTimeFmt.format(new Date(s.ts))) + '</span>'
+            + '<span class="snap-pop-age">' + escapeHtml(HOUND.fmt.relativeTime(s.ts)) + '</span>'
+            + '<span class="snap-pop-marks">' + marks + '</span>'
+            + '</span>'
+            + '<span class="snap-pop-line2">'
+            + '<span class="snap-pop-counts">' + escapeHtml(_snapCounts(s)) + '</span>'
+            + s.deltaHtml
+            + '</span>'
+            + '</button>';
+    });
+    if (!matches.length) {
+        html = '<div class="snap-pop-none">No snapshots match “' + escapeHtml(query) + '”.</div>';
+    }
+    list.innerHTML = html;
+    if (foot) {
+        foot.hidden = matches.length <= _popRows.length;
+        foot.textContent = 'Showing ' + _popRows.length + ' of ' + matches.length
+            + ' — keep typing to narrow down.';
+    }
+}
 
+function _positionPopover(trigger) {
+    const pop = document.getElementById('snap-popover');
+    if (!pop) return;
+    const r = trigger.getBoundingClientRect();
+    pop.style.width = Math.max(380, Math.min(460, r.width + 60)) + 'px';
+    // Content is rendered first so offsetHeight is final, then clamp into
+    // the viewport (flip above the trigger when there's no room below).
+    let left = r.left;
+    let top = r.bottom + 6;
+    const pw = pop.offsetWidth;
+    const ph = pop.offsetHeight;
+    if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - pw);
+    if (top + ph > window.innerHeight - 8) {
+        top = r.top - ph - 6;
+        if (top < 8) top = Math.max(8, window.innerHeight - 8 - ph);
+    }
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+}
+
+function _openPicker(role) {
+    const trigger = document.getElementById(role === 'from' ? 'diff-from-picker' : 'diff-to-picker');
+    if (!trigger || trigger.disabled) return;
+    if (_popRole && _popRole !== role) _closePicker(false);
+    _popRole = role;
+    const pop = _ensurePopover();
+    pop.hidden = false;
+    trigger.classList.add('is-open');
+    trigger.setAttribute('aria-expanded', 'true');
+    const search = pop.querySelector('.snap-pop-search');
+    search.value = '';
+    _renderPopoverList();
+    _positionPopover(trigger);
+    search.focus();
+}
+
+function _closePicker(refocusTrigger) {
+    if (!_popRole) return;
+    const role = _popRole;
+    _popRole = null;
+    _popRows = [];
+    const trigger = document.getElementById(role === 'from' ? 'diff-from-picker' : 'diff-to-picker');
+    const pop = document.getElementById('snap-popover');
+    if (pop) pop.hidden = true;
+    if (trigger) {
+        trigger.classList.remove('is-open');
+        trigger.setAttribute('aria-expanded', 'false');
+        if (refocusTrigger) trigger.focus();
+    }
+}
+
+function _togglePicker(role) {
+    if (_popRole === role) { _closePicker(true); return; }
+    _openPicker(role);
+}
+
+function _selectSnapshot(role, slug) {
+    if (role !== 'from' && role !== 'to') return;
+    _diffSelection[role] = slug;
+    _renderPickerTrigger(role);
+    _closePicker(true);
+    _syncTimelineSelection(true);
+    // Debounced so picking From then To quickly computes one diff, not two.
+    clearTimeout(_diffAutoTimer);
+    _diffAutoTimer = setTimeout(runDiff, 150);
+}
+
+function _swapDiffSelection() {
+    const from = _diffSelection.from;
+    _diffSelection = { from: _diffSelection.to, to: from };
+    _renderPickerTrigger('from');
+    _renderPickerTrigger('to');
+    _syncTimelineSelection(true);
+    runDiff();
+}
+
+function _wirePopoverEvents() {
+    const pop = _ensurePopover();
+    const search = pop.querySelector('.snap-pop-search');
+    const presets = pop.querySelector('.snap-pop-presets');
+    const list = pop.querySelector('.snap-pop-list');
+    const popRows = () => Array.prototype.slice.call(list.querySelectorAll('.snap-pop-row'));
+
+    search.addEventListener('input', _renderPopoverList);
+    search.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); _closePicker(true); return; }
+        const rows = popRows();
+        if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); rows[0].focus(); }
+        else if (e.key === 'Enter' && rows.length) { e.preventDefault(); rows[0].click(); }
+    });
+    presets.addEventListener('click', (e) => {
+        const btn = e.target.closest('.snap-pop-preset');
+        if (!btn || !_popRole) return;
+        const s = _resolvePreset(btn.dataset.preset);
+        if (s) _selectSnapshot(_popRole, _snapKey(s));
+    });
+    list.addEventListener('click', (e) => {
+        const row = e.target.closest('.snap-pop-row');
+        if (!row || !_popRole) return;
+        const s = _popRows[Number(row.dataset.index)];
+        if (s) _selectSnapshot(_popRole, _snapKey(s));
+    });
+    list.addEventListener('keydown', (e) => {
+        const rows = popRows();
+        const i = rows.indexOf(document.activeElement);
+        if (e.key === 'Escape') { e.preventDefault(); _closePicker(true); return; }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            const next = rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+            if (next) { next.focus(); next.scrollIntoView({ block: 'nearest' }); }
+        } else if (e.key === 'Home' && rows.length) { e.preventDefault(); rows[0].focus(); }
+        else if (e.key === 'End' && rows.length) { e.preventDefault(); rows[rows.length - 1].focus(); }
+    });
+    // Focus leaving the popover closes it — except transitions owned by the
+    // trigger toggle (clicking an open trigger) or moves inside the popover
+    // (selecting a row/preset), which must survive until the click fires.
+    pop.addEventListener('focusout', (e) => {
+        if (!_popRole) return;
+        const rt = e.relatedTarget;
+        if (rt && (pop.contains(rt) || (rt.closest && rt.closest('.snap-picker-trigger')))) return;
+        _closePicker(false);
+    });
+    // Outside pointer-down closes (the trigger itself toggles via its own
+    // click handler), and so does scrolling — the popover is fixed, so it
+    // would drift away from its trigger otherwise.
+    if (!pop.dataset.docWired) {
+        pop.dataset.docWired = '1';
+        document.addEventListener('pointerdown', (e) => {
+            if (!_popRole) return;
+            const p = document.getElementById('snap-popover');
+            if (p && p.contains(e.target)) return;
+            if (e.target.closest && e.target.closest('.snap-picker-trigger')) return;
+            _closePicker(false);
+        });
+        window.addEventListener('scroll', () => { if (_popRole) _closePicker(false); }, true);
+    }
+}
+
+function _populateSnapshotPickers(snaps) {
+    const fromBtn = document.getElementById('diff-from-picker');
+    const toBtn = document.getElementById('diff-to-picker');
+    const swapBtn = document.getElementById('diff-swap-btn');
+    if (!fromBtn || !toBtn) return;
+    // The API returns newest first; sort defensively anyway so day
+    // grouping, presets, and deltas never depend on server order.
+    _snapList = (snaps || []).slice()
+        .sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
+    _snapList.forEach((s, i) => {
+        s.dayLabel = _snapDayLabel(s.ts);
+        s.deltaHtml = _snapDeltaHtml(s, _snapList[i + 1] || null);  // vs the previous (older) run
+        s.hay = _snapHay(s);
+    });
+    const has = _snapList.length > 0;
+    fromBtn.disabled = !has;
+    toBtn.disabled = !has;
+    if (swapBtn) swapBtn.disabled = _snapList.length < 2;
+    if (!has) {
+        _diffSelection = { from: '', to: '' };
+        _renderPickerTrigger('from');
+        _renderPickerTrigger('to');
+        renderSnapshotTimeline(snaps);
+        return;
+    }
+    // Default: previous → latest (the same interval the old selects picked).
+    const second = _snapList[Math.min(1, _snapList.length - 1)];
+    _diffSelection = { from: _snapKey(second), to: _snapKey(_snapList[0]) };
+    _renderPickerTrigger('from');
+    _renderPickerTrigger('to');
+    if (!fromBtn.dataset.pickerWired) {
+        fromBtn.dataset.pickerWired = '1';
+        fromBtn.addEventListener('click', () => _togglePicker('from'));
+        toBtn.addEventListener('click', () => _togglePicker('to'));
+        if (swapBtn) swapBtn.addEventListener('click', _swapDiffSelection);
+        _wirePopoverEvents();
+    }
+    renderSnapshotTimeline(_snapList);
     // The pickers already default to previous → latest, so show that
     // interval instead of an empty panel demanding a second click.
     // A single snapshot has no interval — never run a self-diff.
-    if (snaps.length > 1) runDiff();
+    if (_snapList.length > 1) runDiff();
 }
 
 async function runDiff() {
-    const fromSel = document.getElementById('diff-from-select');
-    const toSel = document.getElementById('diff-to-select');
     const results = document.getElementById('changes-results');
     const bar = document.getElementById('changes-filter-bar');
-    if (!fromSel || !toSel || !results) return;
-    const from = fromSel.value;
-    const to = toSel.value;
+    if (!results) return;
+    const from = _diffSelection.from;
+    const to = _diffSelection.to;
     if (!from || !to) {
         results.innerHTML = '<div class="changes-empty">Pick two snapshots first.</div>';
+        if (bar) bar.hidden = true;
+        _lastDiffData = null;
+        return;
+    }
+    if (from === to) {
+        results.innerHTML = '<div class="changes-empty">From and To are the same snapshot — pick two different points in the timeline.</div>';
         if (bar) bar.hidden = true;
         _lastDiffData = null;
         return;

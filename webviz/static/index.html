@@ -931,12 +931,26 @@
             <aside class="changes-sidebar">
                 <h3 style="margin-top:0">Snapshot Diff</h3>
                 <div class="control-group">
-                    <label for="diff-from-select">From</label>
-                    <select id="diff-from-select"></select>
+                    <label for="diff-from-picker">From</label>
+                    <button type="button" class="snap-picker-trigger snap-picker-from" id="diff-from-picker"
+                            aria-haspopup="listbox" aria-expanded="false" disabled>
+                        <span class="snap-picker-role" aria-hidden="true">FROM</span>
+                        <span class="snap-picker-value"><span class="snap-picker-empty">Loading…</span></span>
+                        <span class="snap-picker-caret" aria-hidden="true">▾</span>
+                    </button>
+                </div>
+                <div class="snap-picker-swap">
+                    <button type="button" class="btn btn-ghost btn-sm" id="diff-swap-btn" disabled
+                            title="Swap the From and To snapshots">⇅ Swap From / To</button>
                 </div>
                 <div class="control-group">
-                    <label for="diff-to-select">To</label>
-                    <select id="diff-to-select"></select>
+                    <label for="diff-to-picker">To</label>
+                    <button type="button" class="snap-picker-trigger snap-picker-to" id="diff-to-picker"
+                            aria-haspopup="listbox" aria-expanded="false" disabled>
+                        <span class="snap-picker-role" aria-hidden="true">TO</span>
+                        <span class="snap-picker-value"><span class="snap-picker-empty">Loading…</span></span>
+                        <span class="snap-picker-caret" aria-hidden="true">▾</span>
+                    </button>
                 </div>
                 <button class="btn btn-primary btn-block" id="diff-run-btn" type="button">Compute diff</button>
                 <p class="hint" style="margin-top:12px">
