@@ -12,9 +12,15 @@ import "strings"
 // bare "claude", "github copilot" before bare "copilot". Matching is
 // word-boundary (keywordMatch), lowercased — "llama" hits "llama.cpp" but
 // never "llamascopes". Conservative bar: every entry is a product whose
-// primary identity is AI; ambiguous generic words (cursor, jan) stay out —
-// a missed AI tool is worse than a late one, but a wrong category is worse
-// than a miss.
+// primary identity is AI; ambiguous generic words stay out — a missed AI tool
+// is worse than a late one, but a wrong category is worse than a miss.
+//
+// Deliberately EXCLUDED despite being real agent harnesses, because their
+// names collide with non-AI software (checked against the live fleet, Dec
+// 2026): bare "pi" (pi-hole, raspberry pi — use the qualified "pi coding
+// agent" forms instead), "goose" (Goose Goose Duck), "amp" (audio/AMP
+// tokens), "crush" (Candy Crush), "droid" (Android slang), "cursor" (the
+// fleet's restore-cursor / cli-cursor node packages; also ruled out in I1).
 var aiSeedList = []struct {
 	keywords []string
 	cats     []string
@@ -23,6 +29,27 @@ var aiSeedList = []struct {
 	{[]string{"claude code", "claude desktop"}, []string{"AI Tool", "AI Coding Agent"}},
 	{[]string{"github copilot", "github-copilot"}, []string{"AI Tool", "AI Coding Agent"}},
 	{[]string{"codeium", "tabnine", "windsurf"}, []string{"AI Tool", "AI Coding Agent"}},
+	// Agent harnesses / coding-agent CLIs (researched Dec 2026: the 18-CLI
+	// landscape — Codex, Gemini CLI, Antigravity, opencode, Cline, Aider,
+	// Kiro, Qwen Code, Kimi Code, Mistral Vibe, Pi, Hermes Agent). Both
+	// space and hyphen spellings are listed: seedMatch is a literal
+	// substring match, so "hermes agent" never hits "hermes-agent".
+	{[]string{"codex"}, []string{"AI Tool", "AI Coding Agent"}}, // OpenAI Codex CLI
+	{[]string{"gemini cli"}, []string{"AI Tool", "AI Coding Agent"}},
+	{[]string{"antigravity"}, []string{"AI Tool", "AI Coding Agent"}}, // Google Antigravity CLI (agy)
+	{[]string{"opencode"}, []string{"AI Tool", "AI Coding Agent"}},
+	{[]string{"cline"}, []string{"AI Tool", "AI Coding Agent"}},
+	{[]string{"aider"}, []string{"AI Tool", "AI Coding Agent"}},
+	{[]string{"kiro"}, []string{"AI Tool", "AI Coding Agent"}}, // AWS Kiro
+	{[]string{"qwen code"}, []string{"AI Tool", "AI Coding Agent"}},
+	{[]string{"kimi code"}, []string{"AI Tool", "AI Coding Agent"}},
+	{[]string{"mistral vibe"}, []string{"AI Tool", "AI Coding Agent"}},
+	{[]string{"pi coding agent", "pi-coding-agent", "pi agent"}, []string{"AI Tool", "AI Coding Agent"}}, // earendil-works Pi
+	// Bare "hermes": operator ruling (Dec 2026) — this fleet's hermes IS the
+	// Nous Research Hermes Agent (~/.hermes/hermes-agent gateway). Meta's
+	// Hermes JS engine shares the name but ships inside React Native apps,
+	// never as a standalone inventory item.
+	{[]string{"hermes", "hermes agent", "hermes-agent", "hermes_cli"}, []string{"AI Tool", "AI Coding Agent"}},
 	// Agents / agent infrastructure
 	{[]string{"copilot computer use", "computer use"}, []string{"AI Tool", "AI Agent"}},
 	{[]string{"mcp"}, []string{"AI Tool", "AI Agent"}}, // Model Context Protocol servers
@@ -31,11 +58,12 @@ var aiSeedList = []struct {
 	{[]string{"gemini"}, []string{"AI Tool", "AI Assistant"}},
 	{[]string{"claude"}, []string{"AI Tool", "AI Assistant"}},
 	{[]string{"copilot"}, []string{"AI Tool", "AI Assistant"}},
+	{[]string{"kimi"}, []string{"AI Tool", "AI Assistant"}}, // Moonshot Kimi chat
 	{[]string{"docker-ai"}, []string{"AI Tool", "AI Assistant"}},
 	// Local LLM runners / fine-tuning
 	{[]string{"ollama"}, []string{"AI Tool", "LLM"}},
 	{[]string{"unsloth"}, []string{"AI Tool", "LLM"}},
-	{[]string{"lm studio", "lmstudio", "gpt4all", "mistral", "deepseek"}, []string{"AI Tool", "LLM"}},
+	{[]string{"lm studio", "lmstudio", "gpt4all", "mistral", "deepseek", "qwen"}, []string{"AI Tool", "LLM"}},
 	{[]string{"llama"}, []string{"AI Tool", "LLM"}},
 	{[]string{"hugging face", "huggingface"}, []string{"AI Tool", "LLM"}},
 	// Generative AI
