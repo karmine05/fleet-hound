@@ -303,6 +303,24 @@ func detectSoftwareType(name string, sources []string) string {
 	return "Application"
 }
 
+// normFilter trims a filter value and maps the empty string and the
+// case-insensitive "all" sentinel to the canonical "all", so every filter
+// param of this endpoint accepts the same leniency as hostfilter.
+func normFilter(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "all") {
+		return "all"
+	}
+	return v
+}
+
+// softwareTypeMatches is the ?software_type= comparison: "all" matches
+// everything, otherwise a case-insensitive exact match on the
+// detectSoftwareType vocabulary.
+func softwareTypeMatches(got, filter string) bool {
+	return filter == "all" || strings.EqualFold(got, filter)
+}
+
 // countFilterRejects is the python host_count / user_count filter: "1", "2"
 // or "3+" against n; any other non-"all" value never rejects.
 // seenCutoffFor turns the new_within_days query param into a cutoff
@@ -403,13 +421,17 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		return http.StatusInternalServerError, errBody("Database connection failed"), nil
 	}
 
-	teamFilter := httpx.Arg(r, "team", "all")
-	platformFilter := strings.ToLower(httpx.Arg(r, "platform", "all"))
-	riskFilter := strings.ToLower(httpx.Arg(r, "risk", "all"))
-	detectionTypeFilter := strings.ToLower(httpx.Arg(r, "detection_type", "all"))
+	// Filters are normalized like hostfilter.ApplyHostFilters: trimmed, empty
+	// and case-insensitive "all" all mean "no filter". Without this, ?team=
+	// (explicit empty) bound team_id="" and silently returned zero detections,
+	// and ?software_type=application missed on case.
+	teamFilter := normFilter(httpx.Arg(r, "team", "all"))
+	platformFilter := normFilter(strings.ToLower(httpx.Arg(r, "platform", "all")))
+	riskFilter := normFilter(strings.ToLower(httpx.Arg(r, "risk", "all")))
+	detectionTypeFilter := normFilter(strings.ToLower(httpx.Arg(r, "detection_type", "all")))
 	hostCountFilter := httpx.Arg(r, "host_count", "all")
 	userCountFilter := httpx.Arg(r, "user_count", "all")
-	softwareTypeFilter := httpx.Arg(r, "software_type", "all")
+	softwareTypeFilter := normFilter(httpx.Arg(r, "software_type", "all"))
 	// new_within_days=N keeps only detections whose earliest install edge
 	// first_seen is newer than now-N days (the "what just appeared" lens).
 	seenCutoff := seenCutoffFor(r)
@@ -568,7 +590,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				continue
 			}
 			softwareType := detectSoftwareType(name, sources)
-			if softwareTypeFilter != "all" && softwareType != softwareTypeFilter {
+			if !softwareTypeMatches(softwareType, softwareTypeFilter) {
 				continue
 			}
 			if !seenCutoff.IsZero() && !recentFirstSeen(rec["first_seen"], seenCutoff) {
@@ -697,7 +719,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				continue
 			}
 			softwareType := detectSoftwareType(name, stringsOf(rec["db_sources"]))
-			if softwareTypeFilter != "all" && softwareType != softwareTypeFilter {
+			if !softwareTypeMatches(softwareType, softwareTypeFilter) {
 				continue
 			}
 			if !seenCutoff.IsZero() && !recentFirstSeen(rec["first_seen"], seenCutoff) {
@@ -759,7 +781,6 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
                 RETURN software_name, display_name, db_category, db_sources, version_count, versions, host_count, hosts,
                        vendor, first_seen, last_seen, channels
                 ORDER BY version_count DESC
-                LIMIT 20
             `, scope)
 		rows, err := d.DB.Query(ctx, sprawlQuery, filterParams)
 		if err != nil {
@@ -773,7 +794,15 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		if err != nil {
 			return 0, nil, err
 		}
+		// No SQL LIMIT: the 20-row cap applies to the filtered set below —
+		// a SQL-side cap silently dropped titles ranked past #20 that the
+		// active filters would have kept. ORDER BY version_count DESC keeps
+		// the strongest signals first.
+		sprawlShown := 0
 		for _, rec := range rows {
+			if sprawlShown >= 20 {
+				break
+			}
 			name := graphdb.AsString(rec["software_name"])
 			sources := stringsOf(rec["db_sources"])
 			if catalog.IsSystemPackage(name, stringsOf(rec["db_category"]), sources) {
@@ -795,7 +824,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				continue
 			}
 			softwareType := detectSoftwareType(name, sources)
-			if softwareTypeFilter != "all" && softwareType != softwareTypeFilter {
+			if !softwareTypeMatches(softwareType, softwareTypeFilter) {
 				continue
 			}
 			if !seenCutoff.IsZero() && !recentFirstSeen(rec["first_seen"], seenCutoff) {
@@ -833,6 +862,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"risk_reason":    fmt.Sprintf("Risk is %s because there are %d distinct versions installed, indicating poor patch management.", strings.ToUpper(riskLevel), versionCount),
 				})
 				counter++
+				sprawlShown++
 			}
 		}
 	}
@@ -842,6 +872,10 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 	// are also the noise that floods exploratory views, so the UI hides them
 	// behind a toggle while still counting them here as a finding.
 	if detectionTypeFilter == "all" || detectionTypeFilter == "builtin_account" {
+		// userScope, not scope: built-in accounts are users, not software —
+		// the software whitelist clause references s.name/s.display_name, and
+		// this query binds no s, so reusing the software scope 500s the whole
+		// endpoint as soon as one software item is whitelisted.
 		builtinQuery := fmt.Sprintf(`
                 MATCH (u:User)-[:USES]->(h:Host)
                 WHERE toLower(u.username) IN $builtin_users %s
@@ -851,7 +885,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
                      COLLECT(DISTINCT h.platform) AS platforms
                 RETURN username, host_count, hosts, platforms
                 ORDER BY host_count DESC, username ASC
-            `, scope)
+            `, userScope)
 		rows, err := d.DB.Query(ctx, builtinQuery, mergeParams(filterParams, map[string]any{
 			"builtin_users": catalog.BuiltinAccountList(),
 		}))
@@ -880,6 +914,10 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				riskReason = fmt.Sprintf("Risk is MEDIUM: built-in account '%s' present on %d host(s) - disable or rename it and verify it is not used for logins.", username, hostCount)
 			}
 			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, hostCount) {
+				continue
+			}
+			// A built-in account always has exactly one affected user.
+			if userCountFilter != "all" && countFilterRejects(userCountFilter, 1) {
 				continue
 			}
 			if riskFilter == "all" || riskFilter == riskLevel {
@@ -932,7 +970,6 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
                        names, first_seen, last_seen, channels,
                        size(names) AS new_count
                 ORDER BY new_count DESC, hostname ASC
-                LIMIT 50
             `, scope, minSwarmNewInstalls)
 		rows, err := d.DB.Query(ctx, swarmQuery, mergeParams(filterParams, map[string]any{
 			"swarm_cutoff": swarmCutoff,
@@ -940,7 +977,14 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		if err != nil {
 			return 0, nil, fmt.Errorf("new-install swarm query: %w", err)
 		}
+		// No SQL LIMIT: row-level filters run below, and the 50-row cap is
+		// applied to the filtered set — a SQL-side cap silently dropped
+		// matching hosts ranked past #50.
+		swarmShown := 0
 		for _, rec := range rows {
+			if swarmShown >= 50 {
+				break
+			}
 			hostname := graphdb.AsString(rec["hostname"])
 			if hostname == "" {
 				continue
@@ -951,6 +995,10 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				continue
 			}
 			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, 1) {
+				continue
+			}
+			// A swarm finding names hosts, not users.
+			if userCountFilter != "all" && countFilterRejects(userCountFilter, 0) {
 				continue
 			}
 			if riskFilter == "all" || riskFilter == "high" {
@@ -997,6 +1045,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				}
 				detections = append(detections, det)
 				counter++
+				swarmShown++
 			}
 		}
 	}
@@ -1062,6 +1111,25 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		}
 		var flagged []adjacency
 		for _, rec := range rareRows {
+			// Row-level filters run before the adjacency sort+50 cap, so an
+			// active filter selects from the full candidate set instead of
+			// silently dropping matches ranked past the cap.
+			if !seenCutoff.IsZero() && !recentFirstSeen(graphdb.AsString(rec["first_seen"]), seenCutoff) {
+				continue
+			}
+			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, asInt(rec["host_count"])) {
+				continue
+			}
+			// A rare title's affected_users list is always empty here.
+			if userCountFilter != "all" && countFilterRejects(userCountFilter, 0) {
+				continue
+			}
+			// Same software-type vocabulary as the other software detectors;
+			// the hardcoded "Software" this replaced matched no filter option,
+			// so the UI filter silently kept every row.
+			if !softwareTypeMatches(detectSoftwareType(graphdb.AsString(rec["name"]), stringsOf(rec["db_sources"])), softwareTypeFilter) {
+				continue
+			}
 			hosts := stringsOf(rec["hosts"])
 			a := adjacency{rec: rec}
 			for badName, badHosts := range badTitles {
@@ -1087,11 +1155,13 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			rec := a.rec
 			name := graphdb.AsString(rec["name"])
 			firstSeen := graphdb.AsString(rec["first_seen"])
-			if !seenCutoff.IsZero() && !recentFirstSeen(firstSeen, seenCutoff) {
-				continue
-			}
 			rareHosts := asInt(rec["host_count"])
-			if hostCountFilter != "all" && countFilterRejects(hostCountFilter, rareHosts) {
+			softwareType := detectSoftwareType(name, stringsOf(rec["db_sources"]))
+			// Every row this block emits is high-risk, so a medium/low risk
+			// lens hides all of them — the same gate the other detectors use.
+			// (seenCutoff / host_count / user_count / software_type were
+			// applied to the full candidate set before the cap above.)
+			if riskFilter != "all" && riskFilter != "high" {
 				continue
 			}
 			sort.Strings(a.bads)
@@ -1111,7 +1181,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				"id":             fmt.Sprintf("rare_next_%d", counter),
 				"software_name":  name,
 				"display_name":   fmt.Sprintf("%s sits next to %s on %d host(s)", name, strings.Join(shownBad, ", "), rareHosts),
-				"software_type":  "Software",
+				"software_type":  softwareType,
 				"risk_level":     "high",
 				"category":       "Co-residence Risk",
 				"detection_type": "rare_next_to_bad",
@@ -1169,8 +1239,9 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		if err != nil {
 			return 0, nil, fmt.Errorf("shadow-ai query: %w", err)
 		}
-		// One pass: keep the AI nodes, gather their users, and build the fleet
-		// footprint summary (per-host quantification, scope §4).
+		// One pass: keep the AI nodes and gather their names for the batched
+		// user lookup. The footprint summary is built AFTER the row-level
+		// filters below, so the summary and the rows can never disagree.
 		aiNames := make([]string, 0, len(rows))
 		type aiNode struct {
 			rec    map[string]any
@@ -1178,9 +1249,6 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			flow   string
 		}
 		var aiNodes []aiNode
-		aiHosts := map[string]struct{}{}
-		aiUserSet := map[string]struct{}{}
-		cloudFlow, agentFlow, localFlow := 0, 0, 0
 		for _, rec := range rows {
 			name := graphdb.AsString(rec["software_name"])
 			cats := stringsOf(rec["db_category"])
@@ -1191,35 +1259,22 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			if sub == "" {
 				continue
 			}
-			flow := aiFlowClass(sub)
-			aiNodes = append(aiNodes, aiNode{rec, sub, flow})
+			aiNodes = append(aiNodes, aiNode{rec, sub, aiFlowClass(sub)})
 			aiNames = append(aiNames, name)
-			for _, hh := range stringsOf(rec["hosts"]) {
-				aiHosts[hh] = struct{}{}
-			}
-			switch flow {
-			case "cloud":
-				cloudFlow++
-			case "agent":
-				agentFlow++
-			default:
-				localFlow++
-			}
 		}
 		usersByName, err := h.usersBySoftware(ctx, aiNames, userScope, filterParams)
 		if err != nil {
 			return 0, nil, err
-		}
-		for _, n := range aiNodes {
-			for _, u := range stringsOf(usersByName[graphdb.AsString(n.rec["software_name"])]) {
-				aiUserSet[u] = struct{}{}
-			}
 		}
 		totalHostsRow, terr := d.DB.Single(ctx, "MATCH (h:Host) RETURN count(h) AS c", nil)
 		if terr != nil {
 			return 0, nil, fmt.Errorf("shadow-ai fleet total: %w", terr)
 		}
 
+		// keptAI collects the AI nodes that survive the row-level filters;
+		// the footprint summary below is built from it, so the summary and
+		// the table rows can never disagree under an active filter.
+		var keptAI []aiNode
 		for _, n := range aiNodes {
 			rec := n.rec
 			name := graphdb.AsString(rec["software_name"])
@@ -1243,7 +1298,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				continue
 			}
 			softwareType := detectSoftwareType(name, stringsOf(rec["db_sources"]))
-			if softwareTypeFilter != "all" && softwareType != softwareTypeFilter {
+			if !softwareTypeMatches(softwareType, softwareTypeFilter) {
 				continue
 			}
 			if !seenCutoff.IsZero() && !recentFirstSeen(rec["first_seen"], seenCutoff) {
@@ -1277,12 +1332,33 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 					"risk_reason":    riskReason,
 				})
 				counter++
+				keptAI = append(keptAI, n)
 			}
 		}
 		// The footprint summary rides the response so the Fleet Posture Report can
-		// show a per-host AI footprint without re-deriving it.
+		// show a per-host AI footprint without re-deriving it. Built from the
+		// surviving rows only (fleet_hosts stays the global denominator).
+		aiHosts := map[string]struct{}{}
+		aiUserSet := map[string]struct{}{}
+		cloudFlow, agentFlow, localFlow := 0, 0, 0
+		for _, n := range keptAI {
+			for _, hh := range stringsOf(n.rec["hosts"]) {
+				aiHosts[hh] = struct{}{}
+			}
+			for _, u := range stringsOf(usersByName[graphdb.AsString(n.rec["software_name"])]) {
+				aiUserSet[u] = struct{}{}
+			}
+			switch n.flow {
+			case "cloud":
+				cloudFlow++
+			case "agent":
+				agentFlow++
+			default:
+				localFlow++
+			}
+		}
 		shadowAISummary = map[string]any{
-			"ai_tool_count":   len(aiNodes),
+			"ai_tool_count":   len(keptAI),
 			"hosts_with_ai":   len(aiHosts),
 			"users_with_ai":   len(aiUserSet),
 			"fleet_hosts":     asInt(or(totalHostsRow["c"], 0)),
@@ -1291,6 +1367,14 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			"local_models":    localFlow,
 		}
 	}
+
+	// ===== Software-type scope =====
+	// ?software_type= narrows the table to detections of that exact type.
+	// Detections that name no software (built-in accounts, swarms) carry a
+	// type outside the software vocabulary, so an active filter drops them —
+	// otherwise selecting a type in the UI would leave those rows untouched.
+	// The per-block checks stay: they skip the expensive user lookups too.
+	detections = applySoftwareTypeScope(detections, softwareTypeFilter)
 
 	// ===== B1 software-side scope =====
 	// ?category/?family/?vendor/?kinds/?source narrow the detections to the
@@ -1378,16 +1462,36 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		"detections":        detections,
 		"risk_distribution": riskDistribution,
 		"filters": map[string]any{
-			"team":           teamFilter,
-			"platform":       platformFilter,
-			"risk":           riskFilter,
-			"detection_type": detectionTypeFilter,
+			"team":            teamFilter,
+			"platform":        platformFilter,
+			"risk":            riskFilter,
+			"detection_type":  detectionTypeFilter,
+			"software_type":   softwareTypeFilter,
+			"host_count":      hostCountFilter,
+			"user_count":      userCountFilter,
+			"new_within_days": httpx.ArgInt(r, "new_within_days", 0),
 		},
 	}
 	if shadowAISummary != nil {
 		resp["shadow_ai_summary"] = shadowAISummary
 	}
 	return http.StatusOK, resp, nil
+}
+
+// applySoftwareTypeScope keeps only detections whose software_type equals the
+// filter ("all" keeps everything). Centralized so no detection block — current
+// or future — can bypass the UI's Software Type select.
+func applySoftwareTypeScope(detections []map[string]any, filter string) []map[string]any {
+	if filter == "all" {
+		return detections
+	}
+	kept := make([]map[string]any, 0, len(detections))
+	for _, det := range detections {
+		if softwareTypeMatches(pyStr(det["software_type"]), filter) {
+			kept = append(kept, det)
+		}
+	}
+	return kept
 }
 
 func usersOrEmpty(u []string) []string {

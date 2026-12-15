@@ -320,7 +320,13 @@ const HOUND = window.HOUND = (() => {
             const open = document.querySelector('.modal-overlay.visible');
             if (!open) return;
             if (e.key === 'Escape') {
-                open.classList.remove('visible');
+                // App-specific close hooks own cleanup beyond removing
+                // .visible: the posture report's print class (a stuck
+                // body.posture-open turns a stray Ctrl+P into a blank
+                // page) and the extension modal's removal-job poll.
+                if (open.id === 'posture-overlay') closePostureReport();
+                else if (open.id === 'extension-details-modal') closeExtensionDetails();
+                else open.classList.remove('visible');
                 e.preventDefault();
                 return;
             }
@@ -1712,6 +1718,13 @@ function searchNodes() {
             })
             .catch(error => {
                 console.error('Error searching:', error);
+                // The local fallback only knows type/platform/text — it
+                // cannot honor team or label scope, so refuse to silently
+                // widen results beyond the active scope.
+                if (teamFilter !== 'all' || _hasLabelScope) {
+                    showStatus('Search failed. Local fallback cannot apply the active team/label scope.', true);
+                    return;
+                }
                 showStatus('Error searching, using local data', true);
                 performLocalFiltering(searchTerm, nodeTypeFilter, platformFilter);
             });
@@ -1993,12 +2006,21 @@ const VIEWS = {
     },
     changes: {
         onEnter() {
-            if (!window._changesLoaded) {
-                window._changesLoaded = true;
-                loadSnapshots().then(_populateSnapshotPickers);
+            // Wiring happens once; the data load may retry. A failed or
+            // empty first fetch used to deadlock the tab on "No snapshots
+            // yet" until a full page reload.
+            if (!window._changesWired) {
+                window._changesWired = true;
                 const btn = document.getElementById('diff-run-btn');
                 if (btn) btn.addEventListener('click', runDiff);
                 _wireChangesFilterUI();
+            }
+            if (!window._changesLoaded) {
+                window._changesLoaded = true;
+                loadSnapshots().then((snaps) => {
+                    _populateSnapshotPickers(snaps);
+                    if (!snaps || snaps.length === 0) window._changesLoaded = false;
+                });
             }
         },
     },
@@ -4199,18 +4221,23 @@ function exportShadowDetectionsCsv() {
         showStatus('Nothing to export.', true);
         return;
     }
-    // Honor any per-column filtering the user applied (filterShadowTable hides rows).
+    // Honor any per-column filtering the user applied (filterShadowTable hides
+    // rows). Rows are matched by detection id, not display-name text: two
+    // detections can share a display name, and a table filter that hides every
+    // row must export nothing rather than silently falling back to the full
+    // unfiltered dataset.
     const tbody = document.getElementById('shadow-detections-tbody');
-    const visibleSoftware = new Set();
-    if (tbody) {
-        tbody.querySelectorAll('tr').forEach((tr) => {
-            if (tr.style.display === 'none') return;
-            const cell = tr.querySelector('td strong');
-            if (cell && cell.textContent) visibleSoftware.add(cell.textContent.trim());
-        });
+    const dataRows = tbody ? Array.from(tbody.querySelectorAll('tr[data-detection-id]')) : [];
+    const visibleIds = new Set();
+    dataRows.forEach((tr) => {
+        if (tr.style.display !== 'none') visibleIds.add(tr.dataset.detectionId);
+    });
+    if (dataRows.length > 0 && visibleIds.size === 0) {
+        showStatus('No rows match the current table filters.', true);
+        return;
     }
-    const rows = visibleSoftware.size > 0
-        ? shadowITData.detections.filter(d => visibleSoftware.has(softwareTitle(d)))
+    const rows = visibleIds.size > 0
+        ? shadowITData.detections.filter(d => visibleIds.has(d.id))
         : shadowITData.detections;
 
     const headers = [
@@ -4351,6 +4378,7 @@ const SHADOW_MIX = [
     { key: 'version_sprawl', label: 'Version sprawl', color: 'var(--caution)' },
     { key: 'rare_next_to_bad', label: 'Rare next to bad', color: 'var(--warning)' },
     { key: 'new_swarm', label: 'New-install swarms', color: 'var(--success)' },
+    { key: 'shadow_ai', label: 'Shadow AI', color: 'var(--type-vendor)' },
     { key: 'builtin_account', label: 'Default accounts', color: 'var(--type-user)' },
 ];
 
@@ -4547,6 +4575,17 @@ function renderShadowITTable(detections) {
     detections.forEach(detection => {
         const row = document.createElement('tr');
         row.onclick = () => showDetectionDetails(detection);
+        // CSV export matches visible rows by detection id; keyboard users
+        // open details with Enter/Space just like a click.
+        if (detection.id) row.dataset.detectionId = detection.id;
+        row.tabIndex = 0;
+        row.setAttribute('aria-label', `Open details for ${softwareTitle(detection)}`);
+        row.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                e.preventDefault();
+                showDetectionDetails(detection);
+            }
+        });
         // I4: prefer the persisted 4-band risk (low/medium/high/critical) and
         // the 0-100 score, coloured like the graph; fall back to the coarse
         // triage level for detections that name no software (accounts, swarms).
@@ -5490,7 +5529,8 @@ function _populateSnapshotPickers(snaps) {
 
     // The pickers already default to previous → latest, so show that
     // interval instead of an empty panel demanding a second click.
-    runDiff();
+    // A single snapshot has no interval — never run a self-diff.
+    if (snaps.length > 1) runDiff();
 }
 
 async function runDiff() {
@@ -6254,6 +6294,15 @@ function _renderExtensionsTable(extensions) {
     extensions.forEach(ext => {
         const row = document.createElement('tr');
         row.onclick = () => showExtensionDetail(ext.extension_key);
+        // Keyboard parity with the click: rows open details on Enter/Space.
+        row.tabIndex = 0;
+        row.setAttribute('aria-label', `Open details for ${ext.display_name || ext.name || ext.extension_key}`);
+        row.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                e.preventDefault();
+                showExtensionDetail(ext.extension_key);
+            }
+        });
         // Risk drivers first; trust signals (negative weights) fill the rest.
         const all = ext.risk_signals || [];
         const ordered = [...all.filter(s => Number(s.weight) > 0), ...all.filter(s => !(Number(s.weight) > 0))];
@@ -8062,6 +8111,11 @@ function _saveCurrentView(rawName) {
             if (idx >= 0) views[idx] = view; // same name = update in place
             else views.unshift(view);
             _setSavedViews(views);
+            // The server list is unavailable: fall back to local storage so
+            // the view the user just saved is actually visible in the
+            // popover instead of vanishing behind a "(local)" toast.
+            _serverViews = null;
+            renderSavedViewsList();
             clearInput();
             HOUND.toast((idx >= 0 ? 'Updated view "' : 'Saved view "') + name + '" (local)', { type: 'success', duration: 1800 });
         });
