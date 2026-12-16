@@ -18,8 +18,9 @@ import (
 
 // clear_db.py defaults, aligned with stop.sh --purge.
 const (
-	defaultClearStateFile          = ".state.json"
-	defaultClearETLLock            = ".etl.lock"
+	// Runtime files now live under <ConfigDir> for host and container runs
+	// alike (config.StateFile / SnapshotDirCLI); keep the legacy root paths
+	// in the purge list as optional no-ops for old checkouts.
 	defaultClearSnapshotDir        = "config/snapshots"
 	defaultClearWhitelistFile      = "config/whitelist.json"
 	defaultClearContainerStateFile = "config/.state.json"
@@ -264,10 +265,10 @@ func ClearDBMain(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("fleethound clear-db", flag.ContinueOnError)
 	uri := fs.String("memgraph-uri", config.Str("MEMGRAPH_URI", "bolt://localhost:7687"), "Memgraph Bolt URI")
 	yes := fs.Bool("yes", false, "Skip interactive confirmation prompt (dangerous).")
-	stateFile := fs.String("state-file", defaultClearStateFile, "Path to host-side ETL state file")
-	etlLock := fs.String("etl-lock", defaultClearETLLock, "Path to host-side ETL lock file")
-	snapshotDir := fs.String("snapshot-dir", defaultClearSnapshotDir, "Path to ETL snapshot directory")
-	whitelistFile := fs.String("whitelist-file", defaultClearWhitelistFile, "Path to OODA whitelist file")
+	stateFile := fs.String("state-file", config.StateFile(), "Path to host-side ETL state file")
+	etlLock := fs.String("etl-lock", config.ConfigPath(".etl.lock"), "Path to host-side ETL lock file")
+	snapshotDir := fs.String("snapshot-dir", config.SnapshotDirCLI(), "Path to ETL snapshot directory")
+	whitelistFile := fs.String("whitelist-file", config.ConfigPath("whitelist.json"), "Path to OODA whitelist file")
 	containerState := fs.String("container-state-file", defaultClearContainerStateFile, "Path to container-side state file. Set to empty string to skip.")
 	keepSchema := fs.Bool("keep-schema", false, "Drop nodes/edges only; preserve constraints + indexes.")
 	keepFiles := fs.Bool("keep-files", false, "Clear Memgraph only; preserve host-side state files.")
@@ -320,6 +321,16 @@ func ClearDBMain(ctx context.Context, args []string) int {
 		fmt.Printf("✅ Pre-clear safety backup: %s (%d file(s), snapshots included)\n", arch.Name, arch.Files)
 	}
 
+	// Serialize against ETL/OODA: a concurrent ingest would recreate nodes
+	// and edges while DETACH DELETE is running.
+	if *etlLock != "" {
+		lock, lerr := etlFileLock(*etlLock)
+		if lerr != nil {
+			fmt.Fprintln(os.Stderr, "clear-db failed:", lerr)
+			return 1
+		}
+		defer releaseLock(lock)
+	}
 	user, pass, _ := config.MemgraphAuth()
 	db := graphdb.New(*uri, user, pass)
 	// Cleanup must close the driver even when ctx is already cancelled.

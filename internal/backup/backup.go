@@ -99,7 +99,7 @@ type Archive struct {
 	Files      int    `json:"files"`
 }
 
-var nameRE = regexp.MustCompile(`^fleethound-(\d{8}-\d{6})Z?(?:-([a-z0-9][a-z0-9-]*))?\.tar\.gz$`)
+var nameRE = regexp.MustCompile(`^fleethound-(\d{8}-\d{6})Z?(?:-([a-z0-9][a-z0-9_-]*))?\.tar\.gz$`)
 
 func (o *Options) applyDefaults() {
 	if o.ConfigDir == "" {
@@ -399,7 +399,11 @@ func Verify(dir, name string) (VerifyResult, error) {
 	}
 	res.Archive.SHA256 = digest
 	if side, err := os.ReadFile(path + SidecarExt); err == nil {
-		want := strings.TrimSpace(strings.Fields(string(side))[0])
+		fields := strings.Fields(string(side))
+		if len(fields) == 0 {
+			return res, fmt.Errorf("backup: %s empty sha256 sidecar", name)
+		}
+		want := fields[0]
 		ok := want == digest
 		res.SHA256OK = &ok
 		if !ok {
@@ -415,6 +419,9 @@ func Verify(dir, name string) (VerifyResult, error) {
 	res.EntriesOK = entries
 	if manifest == nil {
 		return res, errors.New("backup: " + name + " has no manifest.json")
+	}
+	if err := validateManifestPaths(manifest); err != nil {
+		return res, fmt.Errorf("backup: %s: %w", name, err)
 	}
 	res.Archive.CreatedAt = manifest.CreatedAt
 	res.Archive.Kind, res.Archive.Label = manifest.Kind, manifest.Label
@@ -490,8 +497,12 @@ func verifyManifestFiles(path string, manifest *Manifest) (ok int, bad []string,
 	tr := tar.NewReader(gr)
 	want := make(map[string]string, len(manifest.Files))
 	for _, mf := range manifest.Files {
+		if !safeEntryName(mf.Path) || mf.Path == manifestName {
+			return 0, nil, fmt.Errorf("unsafe manifest path %q", mf.Path)
+		}
 		want[mf.Path] = mf.SHA256
 	}
+	seen := make(map[string]bool, len(want))
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -511,6 +522,7 @@ func verifyManifestFiles(path string, manifest *Manifest) (ok int, bad []string,
 		if _, err := io.Copy(hsum, tr); err != nil {
 			return ok, bad, err
 		}
+		seen[hdr.Name] = true
 		if hex.EncodeToString(hsum.Sum(nil)) != hash {
 			bad = append(bad, hdr.Name)
 		} else {
@@ -520,7 +532,32 @@ func verifyManifestFiles(path string, manifest *Manifest) (ok int, bad []string,
 	if len(bad) > 0 {
 		return ok, bad, fmt.Errorf("%d file(s) failed hash check: %s", len(bad), strings.Join(bad, ", "))
 	}
+	var missing []string
+	for p := range want {
+		if !seen[p] {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return ok, bad, fmt.Errorf("%d manifest file(s) missing from archive: %s", len(missing), strings.Join(missing, ", "))
+	}
 	return ok, bad, nil
+}
+
+// validateManifestPaths rejects manifest entries that are absolute, traverse
+// outside the archive/config root, or point at the manifest itself.
+func validateManifestPaths(m *Manifest) error {
+	for _, mf := range m.Files {
+		if !safeEntryName(mf.Path) || mf.Path == manifestName {
+			return fmt.Errorf("unsafe manifest path %q", mf.Path)
+		}
+		clean := filepath.ToSlash(filepath.Clean(mf.Path))
+		if clean == "." || clean != filepath.ToSlash(mf.Path) {
+			return fmt.Errorf("unsafe manifest path %q", mf.Path)
+		}
+	}
+	return nil
 }
 
 // safeEntryName rejects absolute paths and any traversal out of the archive
@@ -582,6 +619,9 @@ func Restore(dir, name string, o Options) (RestoreResult, error) {
 	if err := json.Unmarshal(mb, &manifest); err != nil {
 		return RestoreResult{}, fmt.Errorf("backup: manifest unreadable: %w", err)
 	}
+	if err := validateManifestPaths(&manifest); err != nil {
+		return RestoreResult{}, fmt.Errorf("backup: %w", err)
+	}
 	out := RestoreResult{Archive: name}
 	for _, mf := range manifest.Files {
 		sum, err := hashFile(filepath.Join(tmp, filepath.FromSlash(mf.Path)))
@@ -597,7 +637,7 @@ func Restore(dir, name string, o Options) (RestoreResult, error) {
 	if pre, err := Create(Options{
 		ConfigDir: o.ConfigDir, OutDir: o.OutDir, Kind: "pre-restore",
 		Label: "pre-restore", RetainDays: o.RetainDays, RetainMax: o.RetainMax,
-		Now: o.Now,
+		Now: o.Now, NoPrune: true,
 	}); err == nil {
 		out.PreBackup = pre.Name
 	} else if !strings.Contains(err.Error(), "nothing to back up") {

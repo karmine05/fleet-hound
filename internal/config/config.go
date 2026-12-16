@@ -113,14 +113,16 @@ func ConfigPath(name string) string {
 	return filepath.Join(ConfigDir(), name)
 }
 
-// StateFile is main.py STATE_FILE: env STATE_FILE, default ".state.json"
-// relative to the working directory (compose sets /app/config/.state.json).
+// StateFile is env STATE_FILE, default <ConfigDir>/.state.json. Both the
+// container and a host CLI run must share the same watermark file (and its
+// sibling .etl.lock) so they do not ingest concurrently against one graph.
 func StateFile() string {
-	return Str("STATE_FILE", ".state.json")
+	return Str("STATE_FILE", ConfigPath(".state.json"))
 }
 
-// SnapshotDirCLI is main.py SNAPSHOT_DIR: env SNAPSHOT_DIR, default
-// "config/snapshots" relative to the working directory.
+// SnapshotDirCLI is env SNAPSHOT_DIR, default <ConfigDir>/snapshots. It
+// matches the web server's SNAPSHOT_DIR default so ETL/clear-db/backup and
+// /api/snapshots agree when CONFIG_DIR points somewhere other than ./config.
 func SnapshotDirCLI() string {
-	return Str("SNAPSHOT_DIR", "config/snapshots")
+	return Str("SNAPSHOT_DIR", ConfigPath("snapshots"))
 }

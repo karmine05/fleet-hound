@@ -404,7 +404,15 @@ textarea:focus-visible,
     padding: var(--space-2) var(--space-5);
     background: var(--bg-secondary);
     border-bottom: 1px solid var(--border);
+    /* The dense graph toolbar is wider than common viewports; scroll it
+       inside its own row so it never widens the page. */
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    min-width: 0;
 }
+.toolbar::-webkit-scrollbar { display: none; }
+.toolbar > * { flex: 0 0 auto; }
 
 .toolbar-group {
     display: flex;
@@ -682,12 +690,14 @@ textarea {
 
 .graph-legend {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-2) var(--space-3);
+    max-width: min(100%, calc(100vw - 32px));
     padding: 5px var(--space-3);
     background: var(--bg-elevated);
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: 18px;
     box-shadow: var(--shadow-sm);
     font-size: var(--text-xs);
     color: var(--text-secondary);
@@ -1129,6 +1139,15 @@ textarea {
     overflow-y: auto;
     padding-right: 8px;
 }
+@media (max-width: 900px) {
+    .changes-layout {
+        grid-template-columns: minmax(0, 1fr);
+        height: auto;
+        overflow: visible;
+    }
+    .changes-sidebar { overflow-y: visible; }
+    .changes-main { overflow-y: visible; padding-right: 0; }
+}
 
 /* ---- snapshot timeline ---- */
 /* One bar per snapshot, height by total node count, oldest left. The
@@ -1288,6 +1307,7 @@ textarea {
 .snap-popover {
     position: fixed;
     width: 400px;
+    max-width: calc(100vw - 16px);
     max-height: min(560px, 70vh);
     display: flex;
     flex-direction: column;
@@ -3399,7 +3419,7 @@ input:focus + .slider {
     position: absolute;
     top: 56px;
     right: 16px;
-    width: 360px;
+    width: min(360px, calc(100vw - 24px));
     max-height: 70vh;
     overflow-y: auto;
     background: var(--bg-secondary);
@@ -4534,7 +4554,32 @@ button.audit-chip:focus-visible {
     .overview-cards { grid-template-columns: 1fr 1fr; }
 }
 
+@media (max-width: 1500px) {
+    /* Between the mobile breakpoint and ~1430px the brand, tab row and
+       actions do not fit on one line. Keep the actions visible and let the
+       tab row scroll inside itself instead of clipping the right edge. */
+    .topbar { padding: 0 var(--space-3); gap: var(--space-2); }
+    .topbar-nav {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+    .topbar-nav::-webkit-scrollbar { display: none; }
+    .tab-btn { flex: 0 0 auto; }
+    .topbar-actions { flex: 0 0 auto; }
+}
+@media (max-width: 1100px) {
+    #topbar-meta { display: none !important; }
+}
+@media (max-width: 900px) {
+    #enricher-pill { display: none !important; }
+}
+
 @media (max-width: 760px) {
+    .graph-pin-tray { max-width: calc(100vw - 20px); bottom: 54px; }
     .overview-scroll { padding: var(--space-3); }
     .overview-hero { min-height: 0; }
     .overview-headline { font-size: 2rem; }
@@ -4819,9 +4864,10 @@ html.theme-fade .modal-panel {
     transform: translateX(-50%);
     z-index: 6;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
-    max-width: 46%;
+    max-width: min(92vw, 46%);
     padding: 6px 10px;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
@@ -4910,6 +4956,7 @@ html.theme-fade .modal-panel {
 /* Pin-tray actions: hops selector + "Find relationships" button. */
 .graph-pin-tray-actions {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
     margin-left: var(--space-2);

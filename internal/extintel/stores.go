@@ -783,12 +783,37 @@ func fetchEdgeMetadata(ctx context.Context, extensionID string, client *HTTPClie
 		"developer_verified": verifiedOut,
 		"developer_website":  optStr(cleanStr(data["publisherWebsiteUri"])),
 		"featured":           optBool(data["isBadgedAsFeatured"]),
-		"category":           optStr(cleanStr(first(data, "category", "categories"))),
+		"category":           optStr(firstCategoryLabel(first(data, "category", "categories"))),
 		"updated_at":         optStr(cleanStr(updated)),
 		"privacy_policy_url": optStr(cleanStr(first(data, "privacyUrl", "privacyPolicyUrl", "privacyPolicy"))),
 	})
+	// The store listing's name/version are authoritative over manifest fields;
+	// fallbacks were already applied above when the listing omitted them.
+	delete(fields, "name")
+	delete(fields, "version")
 	mergeFields(meta, fields, false)
 	return meta
+}
+
+// firstCategoryLabel accepts either a scalar category or an array of category
+// strings/objects (Edge's newer detail payload uses categories: [...]).
+func firstCategoryLabel(v any) string {
+	if s := cleanStr(v); s != "" {
+		return s
+	}
+	if list, ok := toList(v); ok {
+		for _, item := range list {
+			if s := cleanStr(item); s != "" {
+				return s
+			}
+			if m, ok := toMap(item); ok {
+				if s := cleanStr(first(m, "name", "title", "label")); s != "" {
+					return s
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // asNumberLoose is `isinstance(v, (int, float))` (bool included).

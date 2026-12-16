@@ -222,9 +222,15 @@ func Truthy(v any) bool {
 		return t != 0
 	case float64:
 		return t != 0
+	case float32:
+		return t != 0
 	case []any:
 		return len(t) > 0
+	case []string:
+		return len(t) > 0
 	case map[string]any:
+		return len(t) > 0
+	case map[string]string:
 		return len(t) > 0
 	}
 	return true

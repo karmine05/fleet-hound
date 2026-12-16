@@ -2,8 +2,10 @@ package entities
 
 import (
 	"net/http"
+	"sort"
 
 	"github.com/karmine05/fleet-hound/internal/app"
+	"github.com/karmine05/fleet-hound/internal/hostfilter"
 	"github.com/karmine05/fleet-hound/internal/httpx"
 )
 
@@ -21,6 +23,11 @@ func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	ctx, db := r.Context(), d.DB
+	frag, params, ferr := hostfilter.ApplyHostFilters(r.URL.Query(), "h", false)
+	if ferr != nil {
+		httpx.ErrorMsg(w, http.StatusBadRequest, "Invalid filter", ferr.Error())
+		return nil
+	}
 	cats, err := db.Query(ctx,
 		"MATCH (c:Category) "+
 			"OPTIONAL MATCH (c)<-[:IN_CATEGORY]-(s:Software) "+
@@ -32,7 +39,8 @@ func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 	}
 	hosts, err := db.Query(ctx,
 		"MATCH (c:Category)<-[:IN_CATEGORY]-(:Software)-[:INSTALLED_ON]->(h:Host) "+
-			"RETURN c.slug AS slug, count(DISTINCT h) AS host_count", nil)
+			"WHERE 1=1"+frag+
+			" RETURN c.slug AS slug, count(DISTINCT h) AS host_count", params)
 	if err != nil {
 		return err
 	}
@@ -48,7 +56,8 @@ func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 	// fleet has.
 	bucketHosts, err := db.Query(ctx,
 		"MATCH (c:Category)<-[:IN_CATEGORY]-(:Software)-[:INSTALLED_ON]->(h:Host) "+
-			"RETURN c.bucket AS bucket, count(DISTINCT h) AS host_count", nil)
+			"WHERE 1=1"+frag+
+			" RETURN c.bucket AS bucket, count(DISTINCT h) AS host_count", params)
 	if err != nil {
 		return err
 	}
@@ -107,10 +116,31 @@ func getCategories(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 			b["software_count"] = sc
 		}
 	}
+	// Stable ordering: map iteration is random, and the treemap used to
+	// reshuffle its tiles on every reload.
+	sort.SliceStable(out, func(i, j int) bool {
+		bi, bj := orStr(out[i]["bucket"], ""), orStr(out[j]["bucket"], "")
+		if bi != bj {
+			return bi < bj
+		}
+		ni, nj := orStr(out[i]["name"], ""), orStr(out[j]["name"], "")
+		if ni != nj {
+			return ni < nj
+		}
+		return orStr(out[i]["slug"], "") < orStr(out[j]["slug"], "")
+	})
 	bucketList := make([]map[string]any, 0, len(buckets))
 	for _, b := range buckets {
+		sort.SliceStable(b["categories"].([]any), func(i, j int) bool {
+			ci, _ := b["categories"].([]any)[i].(map[string]any)
+			cj, _ := b["categories"].([]any)[j].(map[string]any)
+			return orStr(ci["name"], "") < orStr(cj["name"], "")
+		})
 		bucketList = append(bucketList, b)
 	}
+	sort.SliceStable(bucketList, func(i, j int) bool {
+		return orStr(bucketList[i]["name"], "") < orStr(bucketList[j]["name"], "")
+	})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"categories": out, "buckets": bucketList})
 	return nil
 }

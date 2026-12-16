@@ -346,37 +346,39 @@ func decideQueries(ctx context.Context, db *graphdb.DB, findings, summary map[st
 	if err != nil {
 		return fmt.Errorf("decide thresholds: %w", err)
 	}
+	var shadow []any
 	if len(thresholds) == 0 {
 		findings["shadow_it"] = []any{}
 		summary["shadow_it_count"] = 0
-		return nil
+	} else {
+		// UNWIND a list of {platform, threshold}: Memgraph map indexing by a
+		// variable key is not guaranteed across 2.x/3.x.
+		platforms := make([]string, 0, len(thresholds))
+		for p := range thresholds {
+			platforms = append(platforms, p)
+		}
+		sort.Strings(platforms)
+		rowsIn := make([]any, 0, len(platforms))
+		for _, p := range platforms {
+			rowsIn = append(rowsIn, map[string]any{"platform": p, "threshold": int64(thresholds[p])})
+		}
+		rows, err := db.Query(ctx, shadowITQuery, map[string]any{
+			"eligible":       catalog.ShadowITSourceList(),
+			"threshold_rows": rowsIn,
+		})
+		if err != nil {
+			return fmt.Errorf("decide shadow it: %w", err)
+		}
+		shadow = shadowFindingsFrom(rows, 50)
+		findings["shadow_it"] = shadow
+		summary["shadow_it_count"] = len(shadow)
 	}
-	// UNWIND a list of {platform, threshold}: Memgraph map indexing by a
-	// variable key is not guaranteed across 2.x/3.x.
-	platforms := make([]string, 0, len(thresholds))
-	for p := range thresholds {
-		platforms = append(platforms, p)
-	}
-	sort.Strings(platforms)
-	rowsIn := make([]any, 0, len(platforms))
-	for _, p := range platforms {
-		rowsIn = append(rowsIn, map[string]any{"platform": p, "threshold": int64(thresholds[p])})
-	}
-	rows, err := db.Query(ctx, shadowITQuery, map[string]any{
-		"eligible":       catalog.ShadowITSourceList(),
-		"threshold_rows": rowsIn,
-	})
-	if err != nil {
-		return fmt.Errorf("decide shadow it: %w", err)
-	}
-	shadow := shadowFindingsFrom(rows, 50)
-	findings["shadow_it"] = shadow
-	summary["shadow_it_count"] = len(shadow)
 
 	// A4: persist the decision as node properties so the graph, blast radius
 	// and search can flag shadow-IT software without re-running the detector.
-	// Best-effort: a stamp failure logs and retries next cycle rather than
-	// losing the whole cycle's findings.
+	// Always stamp (even an empty shadow list clears stale flags when there
+	// are no platforms/thresholds). Best-effort: a stamp failure logs and
+	// retries next cycle rather than losing the whole cycle's findings.
 	if err := stampShadowITFlags(ctx, db, shadow); err != nil {
 		slog.Warn("ooda: shadow_it stamp failed (will retry next cycle)", "err", err)
 	}
@@ -740,8 +742,8 @@ func runCycle(ctx context.Context, db *graphdb.DB, st *sharedStatus, o Options, 
 
 	fullScan, reason := etl.ShouldForceFullScan(ls.cyclesSinceFullScan, ls.lastFullScanISO,
 		o.FullScanEvery, float64(o.IntervalSec), nowFn())
+	priorCycles, priorISO := ls.cyclesSinceFullScan, ls.lastFullScanISO
 	if fullScan {
-		priorCycles, priorISO := ls.cyclesSinceFullScan, ls.lastFullScanISO
 		ls.cyclesSinceFullScan = 0
 		ls.lastFullScanISO = app.PyISO(nowFn())
 		// Persist BEFORE the ETL so a mid-cycle crash doesn't loop full scans.
@@ -755,6 +757,10 @@ func runCycle(ctx context.Context, db *graphdb.DB, st *sharedStatus, o Options, 
 		}
 		saveCadence(o, ls)
 	}
+	restoreCadence := func() {
+		ls.cyclesSinceFullScan, ls.lastFullScanISO = priorCycles, priorISO
+		saveCadence(o, ls)
+	}
 
 	var phases []phaseResult
 	var cycleError *string
@@ -765,6 +771,9 @@ func runCycle(ctx context.Context, db *graphdb.DB, st *sharedStatus, o Options, 
 	cfg, ok := resolveETLConfig(config.StrTrim("MEMGRAPH_URI", "bolt://memgraph:7687"),
 		o.StatePath, o.SnapshotDir, fullScan)
 	if !ok {
+		if fullScan {
+			restoreCadence()
+		}
 		err := "missing or invalid Fleet credentials"
 		phases = append(phases, phaseResult{Name: "observe", OK: false, DurationSec: 0, Summary: map[string]any{}, Error: &err})
 		cycleError = &err
@@ -772,6 +781,11 @@ func runCycle(ctx context.Context, db *graphdb.DB, st *sharedStatus, o Options, 
 		res := runETL(ctx, cfg)
 		if ctx.Err() != nil {
 			return
+		}
+		if fullScan && (res == nil || res.SkippedDueToLock) {
+			// The full scan never ran (another ETL held the lock): do not
+			// consume the full-scan cadence for a cycle that only skipped.
+			restoreCadence()
 		}
 		teams := res.TeamsSynced
 		if teams == nil {

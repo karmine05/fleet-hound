@@ -78,7 +78,7 @@ type Config struct {
 func NewConfig(fleetURL, memgraphURI string) Config {
 	return Config{
 		FleetURL: fleetURL, MemgraphURI: memgraphURI,
-		StatePath: ".state.json", SnapshotDir: "config/snapshots",
+		StatePath: config.StateFile(), SnapshotDir: config.SnapshotDirCLI(),
 		SnapshotRetainDays:  config.Int("SNAPSHOT_RETAIN_DAYS", 30),
 		SnapshotRetainMax:   config.Int("SNAPSHOT_RETAIN_MAX", 5000),
 		EnrichLimit:         250,
@@ -388,7 +388,13 @@ func runLocked(ctx context.Context, cfg Config, token string, db *graphdb.DB, re
 	globalSince := ""
 	if !cfg.FullScan {
 		sinceMap = stringMap(state["team_syncs"])
-		globalSince, _ = state["last_run_timestamp"].(string)
+		// The legacy global watermark is only a fallback for state files
+		// written before per-team syncs existed. Once team_syncs exists, a
+		// team missing from it is a newly added team and must get a full
+		// baseline instead of the stale legacy timestamp.
+		if len(sinceMap) == 0 {
+			globalSince, _ = state["last_run_timestamp"].(string)
+		}
 	}
 	now := time.Now().UTC()
 	currentTS := now.Format(compactLayout)
@@ -429,10 +435,15 @@ func runLocked(ctx context.Context, cfg Config, token string, db *graphdb.DB, re
 	// runs after it.
 	var labels []map[string]any
 	memberMap := map[int64][]int64{}
+	labelsAvailable := !cfg.SkipLabels
 	if !cfg.SkipLabels {
 		labels, err = extractor.ExtractLabels(ctx, cfg.SkipAllLabelBuiltins)
 		if err != nil {
-			slog.Warn("etl: label pre-fetch failed", "err", err)
+			// A failed fetch is not an empty Fleet label list: syncing an
+			// empty payload would reap every old label. Skip label sync this
+			// cycle and keep the graph's edges intact.
+			slog.Warn("etl: label pre-fetch failed; skipping label sync this cycle", "err", err)
+			labelsAvailable = false
 			labels, memberMap = nil, map[int64][]int64{}
 		} else {
 			if len(labels) == 0 {
@@ -468,6 +479,7 @@ func runLocked(ctx context.Context, cfg Config, token string, db *graphdb.DB, re
 
 	slog.Info("etl: ingesting into Memgraph", "uri", cfg.MemgraphURI)
 	in := ingest.New(db)
+	in.ForceSoftwareSync = cfg.FullScan
 	if err := in.CreateConstraints(ctx); err != nil {
 		return fmt.Errorf("create constraints: %w", err)
 	}
@@ -550,8 +562,9 @@ func runLocked(ctx context.Context, cfg Config, token string, db *graphdb.DB, re
 		slog.Info("etl: supplement fetched orphan hosts", "fetched", len(supplement), "requested", len(toFetch))
 	}
 
-	// Label sync: best-effort, never fails the cycle.
-	if !cfg.SkipLabels {
+	// Label sync: best-effort, never fails the cycle. Skipped entirely when
+	// the pre-fetch failed so a transient outage cannot reap labels.
+	if !cfg.SkipLabels && labelsAvailable {
 		result.LabelSyncAttempted = true
 		syncISO := app.PyISO(time.Now())
 		stats, err := in.SyncLabelsWithMembership(ctx, labels, memberMap, syncISO, cfg.LabelReapAgeSeconds)
@@ -639,7 +652,13 @@ func runLocked(ctx context.Context, cfg Config, token string, db *graphdb.DB, re
 	for _, tid := range cfg.TeamIDs {
 		syncs[strconv.Itoa(tid)] = watermarkTS
 	}
+	// Keep the legacy/global watermark current too: it is the only watermark
+	// for state files without team_syncs and documents the last successful
+	// run at the top level.
+	state["last_run_timestamp"] = watermarkTS
 	result.TeamsSynced = append([]int(nil), cfg.TeamIDs...)
-	_ = SaveState(cfg.StatePath, state) // python logged and continued
+	if err := SaveState(cfg.StatePath, state); err != nil {
+		slog.Warn("etl: state save failed", "err", err)
+	}
 	return nil
 }

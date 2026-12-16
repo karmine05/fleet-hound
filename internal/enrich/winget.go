@@ -45,8 +45,9 @@ type wingetEntry struct {
 }
 
 var (
-	wingetMu    sync.Mutex
-	wingetIndex map[string]wingetEntry
+	wingetMu       sync.Mutex
+	wingetIndex    map[string]wingetEntry
+	wingetLoadedAt time.Time
 )
 
 type wingetRaw struct {
@@ -61,7 +62,7 @@ type wingetRaw struct {
 func wingetIndexFor(ctx context.Context, client *http.Client) (map[string]wingetEntry, error) {
 	wingetMu.Lock()
 	defer wingetMu.Unlock()
-	if wingetIndex != nil {
+	if wingetIndex != nil && time.Since(wingetLoadedAt) < wingetIndexTTL {
 		return wingetIndex, nil
 	}
 	path := config.ConfigPath(wingetIndexFile)
@@ -86,6 +87,7 @@ func wingetIndexFor(ctx context.Context, client *http.Client) (map[string]winget
 	// contributing, so it is not stuck at "unknown" between refreshes (V3).
 	srcMarkOK("winget")
 	wingetIndex = idx
+	wingetLoadedAt = time.Now()
 	return idx, nil
 }
 

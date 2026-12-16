@@ -18,8 +18,8 @@
     <!-- Last-resort diagnostics. If any script fails before switchView() runs,
          this bar says why instead of leaving a blank page. Inline styles so it
          renders even if the stylesheet is the thing that broke. -->
-    <div id="boot-error" hidden
-         style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:10px 14px;background:#7f1d1d;color:#fff;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap"></div>
+    <div id="boot-error" hidden role="alert" title="Click to dismiss"
+         style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:10px 14px;background:#7f1d1d;color:#fff;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;cursor:pointer"></div>
     <!-- Icon sprite. One 16px family, 1.5px stroke, currentColor.
          Referenced with <svg class="icon"><use href="#i-name"/></svg>. -->
     <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
@@ -157,7 +157,7 @@
     <div id="graph-toolbar" class="toolbar">
         <div class="toolbar-group">
             <div class="search-container">
-                <input type="text" id="search-input" placeholder="Search nodes...">
+                <input type="text" id="search-input" placeholder="Search nodes..." aria-label="Search graph nodes">
                 <div class="search-toggles">
                     <button id="toggle-case" class="search-toggle" data-bind-click="b0" title="Match Case">Aa</button>
                     <div class="search-mode-group">
@@ -166,16 +166,16 @@
                     </div>
                 </div>
             </div>
-            <select id="node-type-filter">
+            <select id="node-type-filter" aria-label="Node type">
                 <option value="all">All Types</option>
                 <option value="host">Hosts</option>
                 <option value="user">Users</option>
                 <option value="software">Software</option>
             </select>
-            <select id="platform-filter">
+            <select id="platform-filter" aria-label="Platform">
                 <option value="all">All Platforms</option>
             </select>
-            <select id="team-filter">
+            <select id="team-filter" aria-label="Team">
                 <option value="all">All Teams</option>
             </select>
             <select id="risk-filter" title="Narrow to software by stored risk band" aria-label="Risk band">
@@ -378,6 +378,8 @@
                                 <strong data-band="medium">—</strong> medium</div>
                             <div class="risk-legend-row"><span class="risk-legend-swatch" style="background: var(--text-tertiary);"></span>
                                 <strong data-band="low">—</strong> low</div>
+                            <div class="risk-legend-row"><span class="risk-legend-swatch" style="background: var(--border-hover);"></span>
+                                <strong data-band="unassessed">—</strong> unassessed</div>
                         </div>
                     </div>
                     <span class="risk-card-cta">Review extensions →</span>
@@ -864,26 +866,26 @@
     </div>
 
     <!-- Detection Details Modal -->
-    <div id="detection-details-modal" class="modal-overlay" data-bind-click="b34">
+    <div id="detection-details-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="detection-details-title" data-bind-click="b34">
         <div class="modal-panel" data-bind-click="b35">
             <div class="modal-header">
-                <h2>Detection Details</h2>
-                <button class="modal-close" data-bind-click="b36">&times;</button>
+                <h2 id="detection-details-title">Detection Details</h2>
+                <button type="button" class="modal-close" aria-label="Close detection details" data-bind-click="b36">&times;</button>
             </div>
             <div id="detection-details-body"></div>
         </div>
     </div>
 
     <!-- Exclusion Settings Modal -->
-    <div id="exclusion-modal" class="modal-overlay" data-bind-click="b37">
+    <div id="exclusion-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="exclusion-modal-title" data-bind-click="b37">
         <div class="modal-panel exclusion-modal-panel" data-bind-click="b38">
             <div class="modal-header">
-                <h2>Excluded Accounts</h2>
-                <button class="modal-close" data-bind-click="b39">&times;</button>
+                <h2 id="exclusion-modal-title">Excluded Accounts</h2>
+                <button type="button" class="modal-close" aria-label="Close excluded accounts" data-bind-click="b39">&times;</button>
             </div>
             <p style="color: var(--text-secondary); font-size: var(--text-sm); margin-bottom: var(--space-3);">
                 Enter usernames to exclude from Blast Radius calculations (comma separated).
-                Default system accounts are always included when the toggle is ON.
+                Default system accounts are excluded from results when the toggle is ON.
             </p>
             <textarea id="custom-exclusion-list" rows="4" style="width: 100%;"></textarea>
             <div class="modal-footer">
@@ -896,10 +898,10 @@
     <!-- Fleet Posture Report: printable ops summary aggregated client-side
          from existing read-only endpoints (no new backend surface).
          Populated by openPostureReport(); print scoped by body.posture-open. -->
-    <div id="posture-overlay" class="modal-overlay posture-overlay" data-bind-click="b46">
+    <div id="posture-overlay" class="modal-overlay posture-overlay" role="dialog" aria-modal="true" aria-labelledby="posture-modal-title" data-bind-click="b46">
         <div class="modal-panel posture-panel" data-bind-click="b47">
             <div class="modal-header">
-                <h2>Fleet Posture Report</h2>
+                <h2 id="posture-modal-title">Fleet Posture Report</h2>
                 <div class="posture-header-actions">
                     <button id="posture-print-btn" class="btn btn-secondary btn-sm" type="button"
                             data-bind-click="b48" title="Print this report">Print</button>
@@ -912,7 +914,7 @@
 
     <!-- Relationships Modal: pairwise shortest paths between pinned nodes.
          Populated by _renderRelationshipModal(); buttons wired in JS (CSP). -->
-    <div id="relationship-modal" class="modal-overlay" aria-label="Pinned node relationships">
+    <div id="relationship-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-label="Pinned node relationships">
         <div class="modal-panel relationship-modal-panel">
             <div class="modal-header">
                 <h2>Relationships</h2>
@@ -971,7 +973,7 @@
                 </div>
                 <div id="changes-filter-bar" class="changes-filter" hidden>
                     <div class="changes-filter-row">
-                        <input type="search" id="changes-search-input"
+                        <input type="search" id="changes-search-input" aria-label="Filter changes"
                                class="changes-search-input"
                                placeholder="Search IDs (host, user, software, edge endpoints)…"
                                autocomplete="off" spellcheck="false">
@@ -1067,6 +1069,7 @@
                     <div class="ext-summary-item"><span>High</span><strong id="ext-high">-</strong></div>
                     <div class="ext-summary-item"><span>Medium</span><strong id="ext-medium">-</strong></div>
                     <div class="ext-summary-item"><span>Low</span><strong id="ext-low">-</strong></div>
+                    <div class="ext-summary-item"><span>Unassessed</span><strong id="ext-unassessed">-</strong></div>
                 </div>
 
                 <div class="ext-matrix-panel">
@@ -1146,6 +1149,7 @@
                     <div class="ext-summary-item"><span>High</span><strong id="ide-ext-high">-</strong></div>
                     <div class="ext-summary-item"><span>Medium</span><strong id="ide-ext-medium">-</strong></div>
                     <div class="ext-summary-item"><span>Low</span><strong id="ide-ext-low">-</strong></div>
+                    <div class="ext-summary-item"><span>Unassessed</span><strong id="ide-ext-unassessed">-</strong></div>
                 </div>
 
                 <div class="ext-matrix-panel">
@@ -1186,11 +1190,11 @@
     </div>
 
     <!-- Extension Details Modal -->
-    <div id="extension-details-modal" class="modal-overlay" data-bind-click="b42">
+    <div id="extension-details-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="ext-modal-title" data-bind-click="b42">
         <div class="modal-panel" data-bind-click="b43" style="max-width: 760px;">
             <div class="modal-header">
                 <h2 id="ext-modal-title">Extension Details</h2>
-                <button class="modal-close" data-bind-click="b44">&times;</button>
+                <button type="button" class="modal-close" aria-label="Close extension details" data-bind-click="b44">&times;</button>
             </div>
             <div id="extension-details-body"></div>
         </div>

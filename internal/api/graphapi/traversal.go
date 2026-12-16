@@ -140,6 +140,30 @@ func linkTypeForRel(t string) string {
 	return strings.ToLower(t)
 }
 
+// canonicalLinkEndpoints orients an edge the way /api/graph/full emits it:
+// (User)-[:USES]->(Host) and (Software)-[:INSTALLED_ON]->(Host). Traversal and
+// shared-neighbor queries walk edges undirected; the link payload should not
+// flip direction just because the traversal started on the Host.
+func canonicalLinkEndpoints(first, second, relType string) (string, string) {
+	switch relType {
+	case "USES":
+		if strings.HasPrefix(first, "user_") {
+			return first, second
+		}
+		if strings.HasPrefix(second, "user_") {
+			return second, first
+		}
+	case "INSTALLED_ON":
+		if strings.HasPrefix(first, "software_") {
+			return first, second
+		}
+		if strings.HasPrefix(second, "software_") {
+			return second, first
+		}
+	}
+	return first, second
+}
+
 // path replaces get_path (/api/path).
 func (h *handlers) path(w http.ResponseWriter, r *http.Request) {
 	if !h.dbReady(w, r) {
@@ -291,8 +315,9 @@ func shortestPathQuery(ctx context.Context, db *graphdb.DB, log *slog.Logger,
 		if rel, ok := rv.(dbtype.Relationship); ok {
 			typ = rel.Type
 		}
+		src, tgt := canonicalLinkEndpoints(ordered[i], ordered[i+1], typ)
 		links = append(links, map[string]any{
-			"source": ordered[i], "target": ordered[i+1], "type": linkTypeForRel(typ),
+			"source": src, "target": tgt, "type": linkTypeForRel(typ),
 		})
 	}
 	return nodes, links, ordered, true, strategy, nil

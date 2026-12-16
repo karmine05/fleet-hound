@@ -1,7 +1,10 @@
 package remediate
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"sync"
 
 	"github.com/karmine05/fleet-hound/internal/workerutil"
@@ -65,10 +68,22 @@ type Store struct {
 // NewStore returns the store kept at path.
 func NewStore(path string) *Store { return &Store{path: path} }
 
-func (s *Store) load() []Job {
+// load returns the stored history. A missing file is an empty history; a
+// read or parse failure is an error so the next write never silently replaces
+// corrupted history with only the new job.
+func (s *Store) load() ([]Job, error) {
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read uninstall jobs: %w", err)
+	}
 	var jobs []Job
-	workerutil.ReadJSON(s.path, &jobs)
-	return jobs
+	if err := json.Unmarshal(data, &jobs); err != nil {
+		return nil, fmt.Errorf("parse uninstall jobs %s: %w", s.path, err)
+	}
+	return jobs, nil
 }
 
 func (s *Store) save(jobs []Job) error {
@@ -85,8 +100,12 @@ func (s *Store) save(jobs []Job) error {
 func (s *Store) ForKey(key string) []Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	jobs, err := s.load()
+	if err != nil {
+		return nil
+	}
 	var out []Job
-	for _, j := range s.load() {
+	for _, j := range jobs {
 		if j.ExtensionKey == key {
 			out = append(out, j)
 		}
@@ -101,7 +120,11 @@ func (s *Store) Append(jobs ...Job) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.save(append(s.load(), jobs...))
+	existing, err := s.load()
+	if err != nil {
+		return err
+	}
+	return s.save(append(existing, jobs...))
 }
 
 // Update replaces stored jobs that share an execution id with one of updated.
@@ -115,7 +138,10 @@ func (s *Store) Update(updated []Job) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	jobs := s.load()
+	jobs, err := s.load()
+	if err != nil {
+		return err
+	}
 	for i := range jobs {
 		if u, ok := byExec[jobs[i].ExecutionID]; ok && jobs[i].ExecutionID != "" {
 			jobs[i] = u

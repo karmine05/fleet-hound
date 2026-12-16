@@ -444,45 +444,6 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		return 0, nil, fmt.Errorf("label filter: %w", err)
 	}
 
-	// Per-platform outlier thresholds (SHADOW_IT_OUTLIER_PCT, default 3%).
-	outlierPct := catalog.GetOutlierPct()
-	thresholds, err := catalog.ComputePerPlatformThresholds(ctx, d.DB, outlierPct)
-	if err != nil {
-		return 0, nil, fmt.Errorf("platform thresholds: %w", err)
-	}
-	// One composite scope per query: use the most restrictive matching
-	// threshold (platform substring match, else max over all platforms).
-	var outlierThreshold int
-	if len(thresholds) > 0 {
-		maxAll, maxMatched, matched := 0, 0, false
-		for p, t := range thresholds {
-			maxAll = max(maxAll, t)
-			if platformFilter != "" && platformFilter != "all" && p != "" && strings.Contains(strings.ToLower(p), platformFilter) {
-				if !matched || t > maxMatched {
-					maxMatched = t
-				}
-				matched = true
-			}
-		}
-		outlierThreshold = maxAll
-		if matched {
-			outlierThreshold = maxMatched
-		}
-	} else {
-		row, err := d.DB.Single(ctx, "MATCH (h:Host) RETURN count(h) AS count", nil)
-		if err != nil {
-			return 0, nil, fmt.Errorf("host count: %w", err)
-		}
-		total := int64(0)
-		if row != nil {
-			total = asInt(row["count"])
-		}
-		if total == 0 {
-			total = 1
-		}
-		outlierThreshold = max(catalog.MinOutlierHosts, int(float64(total)*outlierPct))
-	}
-
 	detections := []map[string]any{}
 	counter := 1
 	// shadowAISummary is the fleet AI footprint (per-host quantification, scope
@@ -510,6 +471,71 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 	// Same host scope for affected_users, so user counts match affected_hosts.
 	userScope := teamClause + " " + platformClause + " " + labelClause
 	scope := fmt.Sprintf("%s %s %s %s", teamClause, platformClause, whitelistClause, labelClause)
+
+	// Per-platform outlier thresholds (SHADOW_IT_OUTLIER_PCT, default 3%)
+	// computed from the same host scope as the detections: a small team or
+	// label slice must not be compared against fleet-wide platform counts.
+	outlierPct := catalog.GetOutlierPct()
+	scopeHostParams := map[string]any{}
+	if teamFilter != "all" {
+		scopeHostParams["team_id"] = teamFilter
+	}
+	if platformFilter != "all" {
+		scopeHostParams["platform"] = platformFilter
+	}
+	for k, v := range labelParams {
+		scopeHostParams[k] = v
+	}
+	thresholdRows, err := d.DB.Query(ctx,
+		"MATCH (h:Host) WHERE h.platform IS NOT NULL AND h.platform <> '' "+
+			teamClause+" "+platformClause+" "+labelClause+
+			" RETURN h.platform AS platform, count(h) AS total", scopeHostParams)
+	if err != nil {
+		return 0, nil, fmt.Errorf("platform thresholds: %w", err)
+	}
+	thresholds := make(map[string]int, len(thresholdRows))
+	for _, r := range thresholdRows {
+		p, _ := r["platform"].(string)
+		total, _ := graphdb.AsInt64(r["total"])
+		thresholds[p] = max(catalog.MinOutlierHosts, int(float64(total)*outlierPct))
+	}
+	var outlierThreshold int
+	if len(thresholds) > 0 {
+		// Use the most restrictive matching platform threshold (lowest count
+		// still qualifies as an outlier); fall back to the largest threshold
+		// across the scoped platforms.
+		maxAll, minMatched, matched := 0, 0, false
+		for p, t := range thresholds {
+			if t > maxAll {
+				maxAll = t
+			}
+			if platformFilter != "" && platformFilter != "all" && p != "" && strings.Contains(strings.ToLower(p), platformFilter) {
+				if !matched || t < minMatched {
+					minMatched = t
+				}
+				matched = true
+			}
+		}
+		outlierThreshold = maxAll
+		if matched {
+			outlierThreshold = minMatched
+		}
+	} else {
+		row, err := d.DB.Single(ctx,
+			"MATCH (h:Host) WHERE 1=1 "+teamClause+" "+platformClause+" "+labelClause+" RETURN count(h) AS count",
+			scopeHostParams)
+		if err != nil {
+			return 0, nil, fmt.Errorf("host count: %w", err)
+		}
+		total := int64(0)
+		if row != nil {
+			total = asInt(row["count"])
+		}
+		if total == 0 {
+			total = 1
+		}
+		outlierThreshold = max(catalog.MinOutlierHosts, int(float64(total)*outlierPct))
+	}
 
 	// ===== DETECTION 1: Outlier Software (installed on very few hosts) =====
 	if detectionTypeFilter == "all" || detectionTypeFilter == "outlier" {
@@ -1387,6 +1413,13 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		}
 		kept := make([]map[string]any, 0, len(detections))
 		for _, det := range detections {
+			// Built-in account and swarm rows reuse software_name for a
+			// username/hostname; never let a same-named scoped software title
+			// keep those non-software detections.
+			dt := pyStr(det["detection_type"])
+			if dt == "builtin_account" || dt == "new_swarm" {
+				continue
+			}
 			if name, ok := det["software_name"].(string); ok {
 				if _, ok := inScope[name]; ok {
 					kept = append(kept, det)
@@ -1394,6 +1427,42 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 			}
 		}
 		detections = kept
+	}
+
+	// The AI footprint summary must describe the same surviving rows as the
+	// table: recompute it after the software_type and B1 software-scope
+	// filters so filtered responses cannot report fleet-wide AI counts.
+	if shadowAISummary != nil {
+		aiTools := 0
+		aiHosts := map[string]struct{}{}
+		aiUserSet := map[string]struct{}{}
+		cloudFlow, agentFlow, localFlow := 0, 0, 0
+		for _, det := range detections {
+			if pyStr(det["detection_type"]) != "shadow_ai" {
+				continue
+			}
+			aiTools++
+			for _, hh := range stringValues(det["affected_hosts"]) {
+				aiHosts[hh] = struct{}{}
+			}
+			for _, u := range stringValues(det["affected_users"]) {
+				aiUserSet[u] = struct{}{}
+			}
+			switch pyStr(det["data_flow"]) {
+			case "cloud":
+				cloudFlow++
+			case "agent":
+				agentFlow++
+			default:
+				localFlow++
+			}
+		}
+		shadowAISummary["ai_tool_count"] = aiTools
+		shadowAISummary["hosts_with_ai"] = len(aiHosts)
+		shadowAISummary["users_with_ai"] = len(aiUserSet)
+		shadowAISummary["cloud_llm_tools"] = cloudFlow
+		shadowAISummary["coding_agents"] = agentFlow
+		shadowAISummary["local_models"] = localFlow
 	}
 
 	// ===== Rank by risk, not rarity alone (I4) =====

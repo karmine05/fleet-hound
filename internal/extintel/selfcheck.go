@@ -389,6 +389,10 @@ func selfCheckPublishers(ctx context.Context) {
 	check(edgeBad["error"] == "invalid edge extension id", "edge_invalid_id %v", edgeBad)
 	edgeOK := fetchEdgeMetadata(ctx, rep("a", 32), fakeSeq(resp(200, nil, `{"name":"x"}`, "")))
 	check(edgeOK["status"] == "public" && !truthy(edgeOK["error"]), "edge_ok %v", edgeOK)
+	edgeListed := fetchEdgeMetadata(ctx, rep("a", 32), fakeSeq(resp(200, nil,
+		`{"name":"Store Name","version":"1.0","categories":["Productivity","Other"],"manifest":{"name":"Internal Name","version":"9.9"}}`, "")))
+	check(edgeListed["status"] == "public" && edgeListed["category"] == "Productivity" &&
+		edgeListed["name"] == "Store Name" && edgeListed["version"] == "1.0", "edge category/authority %v", edgeListed)
 	edge500 := fetchEdgeMetadata(ctx, rep("a", 32), fakeSeq(resp(500, nil, `{"name":"x"}`, "")))
 	check(edge500["status"] == "unknown" && truthy(edge500["error"]), "edge_500 %v", edge500)
 	amo429 := fetchAMOMetadata(ctx, "a@b", fakeSeq(resp(429, nil, "", "")), nil)
@@ -1108,6 +1112,10 @@ func selfCheckIDE(ctx context.Context) {
 	jbm := FetchJetBrainsMetadataFor(ctx, "x", "Rainbow Brackets", "",
 		fakeSeq(resp(200, nil, strings.ReplaceAll(jbSearch, "Rainbow Brackets", "Rainbow Something"), ""), resp(200, nil, "{}", ""), resp(200, nil, "[]", "")))
 	check(jbm["status"] == "not_found", "jetbrains fuzzy name mismatch %v", jbm)
+	jbByID := FetchJetBrainsMetadataFor(ctx, "rainbow-brackets", "", "",
+		fakeSeq(resp(200, nil, jbSearch, ""), resp(200, nil, jbDetail, ""), resp(200, nil, jbUpdates, "")))
+	check(jbByID["status"] == "public" && jbByID["xml_id"] == "izhangzhihao.rainbow.brackets",
+		"jetbrains empty-name id lookup %v", jbByID)
 	jbBlocked := FetchJetBrainsMetadataFor(ctx, "x", "Rainbow Brackets", "",
 		fakeSeq(resp(200, nil, jbSearch, ""), resp(200, nil, strings.ReplaceAll(jbDetail, `"isBlocked":false`, `"isBlocked":true`), ""), resp(200, nil, jbUpdates, "")))
 	check(jbBlocked["status"] == "removed", "jetbrains blocked status %v", jbBlocked)

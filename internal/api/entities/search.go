@@ -182,6 +182,25 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 		return d.DB.Query(ctx, q.sb.String(), q.params)
 	}
 
+	// Software-side scope (?category/?family/?vendor/?kinds/?source/
+	// ?risk_bands) narrows every node kind, not just software rows: hosts and
+	// users are restricted to hosts carrying at least one in-scope title.
+	swNames, swHosts, swActive, swErr := hostfilter.ResolveSoftwareScope(ctx, d.DB, args)
+	if swErr != nil {
+		return swErr
+	}
+	swHostFids := make([]any, 0, len(swHosts))
+	for _, fid := range swHosts {
+		swHostFids = append(swHostFids, fid)
+	}
+	scopeSoftwareHosts := func(q *searchQuery) {
+		if !swActive {
+			return
+		}
+		q.sb.WriteString(" AND h.fleet_host_id IN $sw_host_fids")
+		q.params["sw_host_fids"] = swHostFids
+	}
+
 	if nodeType == "all" || nodeType == "host" {
 		q := &searchQuery{params: termParams()}
 		if searchTerm != "" {
@@ -191,6 +210,7 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 			q.sb.WriteString("MATCH (h:Host) WHERE 1=1")
 		}
 		q.scope(platformFilter, teamFilter, labelFrag, labelParams)
+		scopeSoftwareHosts(q)
 		q.sb.WriteString(hostReturn)
 		fmt.Fprintf(&q.sb, " LIMIT %d", cypherLimit)
 		rows, err := run(q)
@@ -211,6 +231,7 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 			q.sb.WriteString("MATCH (u:User)-[:USES]->(h:Host) WHERE 1=1")
 		}
 		q.scope(platformFilter, teamFilter, labelFrag, labelParams)
+		scopeSoftwareHosts(q)
 		q.sb.WriteString(" RETURN DISTINCT u.username AS username, u.email AS email, u.fullname AS fullname")
 		fmt.Fprintf(&q.sb, " LIMIT %d", cypherLimit)
 		rows, err := run(q)
@@ -238,10 +259,6 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 		// itself (not a post-filter), so ORDER BY host_count LIMIT can't
 		// push rare scoped software out before the scope sees it. The
 		// connected host/user sections follow the filtered software set.
-		swNames, _, swActive, swErr := hostfilter.ResolveSoftwareScope(r.Context(), d.DB, r.URL.Query())
-		if swErr != nil {
-			return swErr
-		}
 		swClause, swParams := "", map[string]any{}
 		if swActive {
 			swClause = " AND s.name IN $sw_scope_names"
@@ -319,6 +336,7 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 		q := &searchQuery{params: map[string]any{inParam: names}}
 		q.sb.WriteString(match)
 		q.scope(platformFilter, teamFilter, labelFrag, labelParams)
+		scopeSoftwareHosts(q)
 		q.sb.WriteString(hostReturn)
 		fmt.Fprintf(&q.sb, " LIMIT %d", connectedHostCap)
 		rows, err := run(q)

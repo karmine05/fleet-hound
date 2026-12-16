@@ -7,6 +7,7 @@ package httpx
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -141,6 +142,12 @@ func DecodeJSONBody(r *http.Request, maxBytes int64) any {
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
+		return nil
+	}
+	// Reject trailing garbage after the first JSON value: Flask's
+	// request.get_json() parses the whole body, while json.Decoder.Decode
+	// stops at the end of the first value.
+	if err := dec.Decode(new(any)); err != io.EOF {
 		return nil
 	}
 	return graphdb.FromJSON(v)

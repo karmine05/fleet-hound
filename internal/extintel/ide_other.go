@@ -172,9 +172,18 @@ func fetchJetBrainsMetadata(ctx context.Context, extensionID, name, vendor strin
 	}
 	wantName := jetbrainsNorm(installedName)
 	wantVendor := jetbrainsNorm(vendor)
+	wantByID := installedName == "" && strings.TrimSpace(extensionID) != ""
+	idRaw := strings.TrimSpace(extensionID)
+	idNorm := jetbrainsNorm(idRaw)
 	var chosen map[string]any
 	for _, p := range plugins {
-		if wantName == "" || jetbrainsNorm(cleanStr(p["name"])) != wantName {
+		matched := false
+		if wantByID {
+			matched = jetbrainsPluginMatchesID(p, idRaw, idNorm)
+		} else if wantName != "" {
+			matched = jetbrainsNorm(cleanStr(p["name"])) == wantName
+		}
+		if !matched {
 			continue
 		}
 		vm, _ := toMap(p["vendor"])
@@ -297,6 +306,38 @@ func fetchJetBrainsMetadata(ctx context.Context, extensionID, name, vendor strin
 		}
 	}
 	return meta
+}
+
+// jetbrainsPluginMatchesID matches a search result to the installed
+// extension id when no display name was recorded: exact xmlId, exact numeric
+// plugin id, or the slug at the end of the store link ("/plugin/10080-name").
+func jetbrainsPluginMatchesID(p map[string]any, raw, norm string) bool {
+	if xmlID := cleanStr(p["xmlId"]); xmlID != "" && jetbrainsNorm(xmlID) == norm {
+		return true
+	}
+	if n, ok := asInt(p["id"]); ok && n > 0 && strconv.FormatInt(n, 10) == raw {
+		return true
+	}
+	link := strings.TrimRight(cleanStr(p["link"]), "/")
+	if i := strings.LastIndex(link, "/"); i >= 0 {
+		slug := link[i+1:]
+		if j := strings.Index(slug, "-"); j > 0 {
+			allDigits := true
+			for _, r := range slug[:j] {
+				if r < '0' || r > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				slug = slug[j+1:]
+			}
+		}
+		if jetbrainsNorm(slug) == norm {
+			return true
+		}
+	}
+	return false
 }
 
 // FetchJetBrainsMetadata is the record-less entry point (tests/direct callers);

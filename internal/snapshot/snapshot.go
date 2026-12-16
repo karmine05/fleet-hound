@@ -232,6 +232,24 @@ func atomicWrite(path string, fill func(io.Writer) error) (err error) {
 	return nil
 }
 
+// pruneSnapshotTemps removes abandoned atomic-write temp files (snapshot or
+// meta) left by a SIGKILL/OOM kill. Only *.tmp older than maxAge is touched.
+func pruneSnapshotTemps(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tmp") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 // SafeTS is _safe_ts: a filename-safe slug that keeps lexicographic order.
 func SafeTS(ts string) string {
 	return strings.NewReplacer(":", "", ".", "-", "+", "p").Replace(ts)
@@ -255,6 +273,7 @@ func metaJSON(ts string, counts map[string]int) []byte {
 // prunes old snapshots, and returns the .jsonl.gz path. Python opened its
 // own driver from the URI; Go takes the DB handle.
 func WriteSnapshot(ctx context.Context, db *graphdb.DB, ts string, outDir string, retain, retainDays int) (string, error) {
+	pruneSnapshotTemps(outDir, time.Hour)
 	slug := SafeTS(ts)
 	snapPath := filepath.Join(outDir, slug+".jsonl.gz")
 	metaPath := filepath.Join(outDir, slug+".meta.json")
@@ -436,14 +455,18 @@ func readSnapshot(path string) (*orderedNodes, []map[string]any, error) {
 	for {
 		raw, rerr := r.ReadBytes('\n')
 		if line := strings.TrimSpace(string(raw)); line != "" {
-			if v, err := graphdb.DecodeJSON([]byte(line)); err == nil {
-				if entry, ok := v.(map[string]any); ok {
-					if entry["type"] == "edge" {
-						edges = append(edges, entry)
-					} else if id, _ := entry["id"].(string); id != "" {
-						nodes.put(id, entry)
-					}
-				}
+			v, derr := graphdb.DecodeJSON([]byte(line))
+			if derr != nil {
+				return nil, nil, fmt.Errorf("read snapshot %s: malformed JSON line: %w", path, derr)
+			}
+			entry, ok := v.(map[string]any)
+			if !ok {
+				return nil, nil, fmt.Errorf("read snapshot %s: line is not a JSON object", path)
+			}
+			if entry["type"] == "edge" {
+				edges = append(edges, entry)
+			} else if id, _ := entry["id"].(string); id != "" {
+				nodes.put(id, entry)
 			}
 		}
 		if rerr == io.EOF {
@@ -550,7 +573,7 @@ func DiffSnapshots(aPath, bPath string) (map[string]any, error) {
 		return nil, err
 	}
 	newBuckets := func() map[string][]any {
-		return map[string][]any{"hosts": {}, "users": {}, "software": {}, "edges": {}}
+		return map[string][]any{"hosts": {}, "users": {}, "software": {}, "labels": {}, "edges": {}}
 	}
 	added, removed := newBuckets(), newBuckets()
 	changed := []any{}

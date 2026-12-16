@@ -205,7 +205,7 @@ func conditionalFetch(cacheDir, key string, fetch fetchFunc) (map[string]any, bo
 		cacheTouch(cacheDir, key)
 		return stale, false
 	}
-	if fr == extintel.FetchOK && len(result) > 0 {
+	if fr == extintel.FetchOK {
 		doc := toAnyMap(result)
 		cacheSet(cacheDir, key, doc)
 		if validators["etag"] != "" {
@@ -1110,7 +1110,7 @@ func loadBlocklist(ctx context.Context, cacheDir string) (map[string]any, error)
 	bl, _ := conditionalFetch(cacheDir, key, func(v map[string]string) (map[string]map[string]any, extintel.FetchResult) {
 		return fetchMozillaBlocklist(ctx, nil, v)
 	})
-	if len(bl) > 0 {
+	if bl != nil {
 		return bl, nil
 	}
 	// Fetch failed: an expired list beats none. Scoring with {} drops

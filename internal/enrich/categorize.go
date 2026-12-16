@@ -220,7 +220,7 @@ func RunCategorization(ctx context.Context, memgraphURI string, limit int, targe
 	}()
 	if _, err := db.Driver(ctx); err != nil {
 		slog.Error("could not connect to memgraph", "err", err)
-		return nil
+		return fmt.Errorf("connect to memgraph: %w", err)
 	}
 
 	var list []item
@@ -388,7 +388,7 @@ func BackfillCategories(ctx context.Context, memgraphURI string) error {
 	}()
 	if _, err := db.Driver(ctx); err != nil {
 		slog.Error("could not connect to memgraph", "err", err)
-		return nil
+		return fmt.Errorf("connect to memgraph: %w", err)
 	}
 	rows, err := db.Query(ctx, `
 		MATCH (s:Software)
@@ -450,7 +450,7 @@ func ScoreRiskBackfill(ctx context.Context, memgraphURI string) error {
 	}()
 	if _, err := db.Driver(ctx); err != nil {
 		slog.Error("could not connect to memgraph", "err", err)
-		return nil
+		return fmt.Errorf("connect to memgraph: %w", err)
 	}
 
 	// Fleet size — the rarity denominator.
@@ -572,7 +572,7 @@ func VerifyDrift(ctx context.Context, memgraphURI string, sample int) error {
 	}()
 	if _, err := db.Driver(ctx); err != nil {
 		slog.Error("could not connect to memgraph", "err", err)
-		return nil
+		return fmt.Errorf("connect to memgraph: %w", err)
 	}
 
 	rows, err := db.Query(ctx, `

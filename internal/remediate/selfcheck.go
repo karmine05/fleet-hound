@@ -26,6 +26,18 @@ func SelfCheck() (err error) {
 		}
 	}
 
+	// Corrupted job history must fail writes instead of being overwritten.
+	jobsDir, err := os.MkdirTemp("", "remediate-selfcheck-*")
+	must(err == nil, "jobs temp dir: %v", err)
+	defer os.RemoveAll(jobsDir)
+	jobsPath := filepath.Join(jobsDir, "jobs.json")
+	must(os.WriteFile(jobsPath, []byte("{not json"), 0o600) == nil, "write corrupt jobs")
+	store := NewStore(jobsPath)
+	must(store.Append(Job{ExtensionKey: "x", Status: StatusQueued}) != nil, "corrupt jobs append must fail")
+	raw, _ := os.ReadFile(jobsPath)
+	must(string(raw) == "{not json", "corrupt jobs history was overwritten: %s", raw)
+	must(store.ForKey("x") == nil, "corrupt jobs lookup must be empty")
+
 	// Validation and blocking capability matrix.
 	must(Check("vscode", "ms-azuretools.vscode-docker") == nil, "vscode id rejected")
 	must(Check("vscode", "acme.tool") == nil, "vscode short id rejected")

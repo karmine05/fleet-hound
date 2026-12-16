@@ -43,7 +43,7 @@ const DefaultReapAgeSeconds = 604800
 const (
 	hostBatchSize        = 5000 // HOST_BATCH_SIZE
 	userBatchSize        = 5000 // USER_BATCH_SIZE
-	softwareGroupFlush   = 200  // hosts-with-bundles per software flush
+	softwareGroupFlush   = 10   // hosts-with-bundles per software flush (bounded memory)
 	softwareNodeChunk    = 5000 // _SOFTWARE_NODE_CHUNK
 	softwareRelChunkRows = 5000 // SOFTWARE_REL_CHUNK_ROWS
 	// 6 retries x 0.5s base exponential with full jitter (~16s worst case)
@@ -203,6 +203,11 @@ type Ingestion struct {
 	// whose software rows failed to reach Memgraph this run. The ETL layer
 	// must not advance the .state.json watermark when it is non-empty.
 	FailedSoftwareHostIDs []int64
+	// ForceSoftwareSync disables the unchanged-software_updated_at shortcut
+	// so a --full-scan re-baseline rebuilds every host's software rows even
+	// when Fleet's software timestamp has not moved (e.g. after identity or
+	// enrichment changes).
+	ForceSoftwareSync bool
 }
 
 // New replaces MemgraphIngestion(uri, auth).
@@ -1263,7 +1268,7 @@ func (in *Ingestion) CreateGraphRelationships(ctx context.Context, hosts iter.Se
 		}
 		swField, isList := host["software"].([]any)
 		switch {
-		case swUpdated != nil && stored == swUpdated:
+		case !in.ForceSoftwareSync && swUpdated != nil && stored == swUpdated:
 			skippedUnchangedSW++
 		case isList && len(swField) == 0 && pyjson.Truthy(swRaw) &&
 			syncedRaw != nil && syncedRaw != swRaw:
@@ -1382,7 +1387,8 @@ func (in *Ingestion) batchCreateUsers(ctx context.Context, s *sess, batch []map[
 	_, err := execRetry(ctx, s, `
             UNWIND $users AS user
             MERGE (u:User {username: user.username})
-            SET u.email = user.email, u.fullname = user.fullname
+            SET u.email = coalesce(user.email, u.email),
+                u.fullname = coalesce(user.fullname, u.fullname)
         `, map[string]any{"users": toAnySlice(batch)}, "create user batch")
 	return err
 }
@@ -1435,7 +1441,8 @@ func (in *Ingestion) batchCreateUserRelationships(ctx context.Context, s *sess, 
             UNWIND $rels AS rel
             MATCH (h:Host {fleet_host_id: rel.fleet_host_id})
             MERGE (u:User {username: rel.username})
-            SET u.email = rel.email, u.fullname = rel.fullname
+            SET u.email = coalesce(rel.email, u.email),
+                u.fullname = coalesce(rel.fullname, u.fullname)
             MERGE (u)-[:USES]->(h)
         `, map[string]any{"rels": toAnySlice(batch)}, "create user relationship batch")
 	if err != nil {
@@ -1502,7 +1509,12 @@ const queryNodes = `
                 s.extension_id = CASE WHEN sw.extension_id IS NOT NULL THEN sw.extension_id ELSE s.extension_id END,
                 s.browser = CASE WHEN sw.browser IS NOT NULL THEN sw.browser ELSE s.browser END,
                 s.extension_for = CASE WHEN sw.extension_for IS NOT NULL THEN sw.extension_for ELSE s.extension_for END,
-                s.display_name = CASE WHEN sw.display_name IS NOT NULL THEN sw.display_name ELSE s.display_name END,
+                s.display_name = CASE
+                    WHEN coalesce(s.display_name, '') = ''
+                         OR s.display_name = s.name
+                         OR s.display_name STARTS WITH '__MSG_'
+                    THEN coalesce(sw.display_name, s.display_name)
+                    ELSE s.display_name END,
                 s.installed_paths = CASE WHEN sw.installed_paths IS NOT NULL THEN sw.installed_paths ELSE s.installed_paths END,
                 s.generated_cpe = CASE WHEN sw.generated_cpe IS NOT NULL THEN sw.generated_cpe ELSE s.generated_cpe END,
                 s.vendor = CASE WHEN sw.vendor IS NOT NULL THEN sw.vendor ELSE s.vendor END,
@@ -2275,7 +2287,8 @@ func reapStaleLabels(ctx context.Context, s *sess, present []any, nowISO string,
 // unattached: every node exists because of a host; hosts go last.
 var unattached = []struct{ kind, match string }{
 	{"software", "MATCH (n:Software) WHERE NOT EXISTS((n)-[:INSTALLED_ON]->(:Host))"},
-	{"labels", "MATCH (n:Label) WHERE NOT EXISTS((n)<-[:HAS_LABEL]-(:Host))"},
+	// Labels are owned by SyncLabelsWithMembership's age-based reap; deleting
+	// zero-member labels here recreated/deleted 9 Fleet labels every cycle.
 	{"users", "MATCH (n:User) WHERE NOT EXISTS((n)-[:USES]->(:Host))"},
 	{"teams", "MATCH (n:Team) WHERE NOT EXISTS((n)<-[:IN_TEAM]-(:Host))"},
 	{"platforms", "MATCH (n:Platform) WHERE NOT EXISTS((n)<-[:RUNS]-(:Host))"},
@@ -2301,6 +2314,9 @@ func (in *Ingestion) ReapUnattached(ctx context.Context) (map[string]any, error)
 		}
 		stats[u.kind] = int(countOf(rec, "n", 0))
 	}
+	if _, ok := stats["labels"]; !ok {
+		stats["labels"] = 0 // labels are age-reaped by label sync, not here
+	}
 	return stats, nil
 }
 
@@ -2312,6 +2328,12 @@ func (in *Ingestion) ReapStaleHosts(ctx context.Context, nowISO string, reapAgeS
 		nowISO = pyISO(time.Now().UTC(), true)
 	}
 	cutoff := cutoffISO(nowISO, reapAgeSeconds)
+	// Empty scope must never mean "every team" here (the ETL refuses an empty
+	// scope, but this is an exported method): no host is reaped without a
+	// positive team list.
+	if len(teamIDs) == 0 {
+		return map[string]any{"reaped": int64(0), "cutoff_iso": cutoff}, nil
+	}
 	var teams any
 	if len(teamIDs) > 0 {
 		t := make([]int64, len(teamIDs))

@@ -451,6 +451,16 @@ func FetchThreatFeed(ctx context.Context, feed map[string]any, client *HTTPClien
 			"date":   optStr(runePrefix(cell(row, dateCol), 40)),
 		}
 	}
+	// A file with more rows than the safety cap must not be cached as a
+	// complete feed: extra rows could hide later entries behind padding.
+	if _, err := r.Read(); err != io.EOF {
+		if err != nil {
+			slog.Warn(fmt.Sprintf("threat feed %s parse failed past row cap: %v", name, err))
+		} else {
+			slog.Warn(fmt.Sprintf("threat feed %s exceeds %d rows; refusing partial cache", name, feedMaxRows))
+		}
+		return nil, FetchFailed
+	}
 	if validators != nil {
 		if etag := header(resp.Headers, "ETag"); etag != "" {
 			validators["etag"] = etag

@@ -336,6 +336,11 @@ const HOUND = window.HOUND = (() => {
             if (items.length === 0) return;
             const first = items[0];
             const last = items[items.length - 1];
+            if (!open.contains(document.activeElement)) {
+                e.preventDefault();
+                (e.shiftKey ? last : first).focus();
+                return;
+            }
             if (e.shiftKey && document.activeElement === first) {
                 e.preventDefault(); last.focus();
             } else if (!e.shiftKey && document.activeElement === last) {
@@ -515,6 +520,7 @@ function toggleCaseSensitive() {
     caseSensitive = !caseSensitive;
     const btn = document.getElementById('toggle-case');
     btn.classList.toggle('active', caseSensitive);
+    if (btn) btn.setAttribute('aria-pressed', String(caseSensitive));
     const searchTerm = document.getElementById('search-input').value.trim();
     if (searchTerm) searchNodes();
 }
@@ -523,6 +529,8 @@ function setSearchMode(mode) {
     searchMode = mode;
     document.getElementById('mode-wildcard').classList.toggle('active', mode === 'wildcard');
     document.getElementById('mode-exact').classList.toggle('active', mode === 'exact');
+    document.getElementById('mode-wildcard').setAttribute('aria-pressed', String(mode === 'wildcard'));
+    document.getElementById('mode-exact').setAttribute('aria-pressed', String(mode === 'exact'));
     const searchTerm = document.getElementById('search-input').value.trim();
     if (searchTerm) searchNodes();
 }
@@ -574,13 +582,16 @@ function toggleTheme() {
         HOUND.store.set('theme', newTheme);
         const meta = document.querySelector('meta[name="theme-color"]');
         if (meta) meta.setAttribute('content', newTheme === 'light' ? '#f8f9fa' : '#0c0d10');
-        if (currentData.nodes.length > 0) renderGraph(currentData);
+        if (currentData.nodes.length > 0) {
+            renderGraph(currentData, _graphRenderOpts.filterDisconnected, _graphRenderOpts.keepBuiltins, true);
+        }
         // The constellation and blast diagrams bake colours at draw
         // time, so re-render whichever is on screen. Donuts and CSS
         // swatches use var(--…) and repaint on their own.
         const overviewActive = document.getElementById('overview-view').classList.contains('active');
         if (overviewActive && HOUND.overview) HOUND.overview.reload();
-        if (typeof _blastLastData !== 'undefined' && _blastLastData
+        const blastActive = !!document.querySelector('#blast-radius-view.active');
+        if (blastActive && typeof _blastLastData !== 'undefined' && _blastLastData
             && typeof renderBlastDiagram === 'function') {
             renderBlastDiagram(_blastLastData);
         }
@@ -742,16 +753,18 @@ function capGraphForRender(data, budget) {
     return { ...data, nodes, links, capped: true, original_count: data.nodes.length };
 }
 
-function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
+let _graphRenderOpts = { filterDisconnected: true, keepBuiltins: false };
+function renderGraph(data, filterDisconnected = true, keepBuiltins = false, preserveCard = false) {
     const container = d3.select("#graph");
     const width = container.node().clientWidth;
     const height = container.node().clientHeight;
+    _graphRenderOpts = { filterDisconnected, keepBuiltins };
 
     // The channels card belongs to the host/software-expand flows only;
     // every other render path clears it (those branches re-show it after
-    // renderGraph).
+    // renderGraph). Theme/resize redraws preserve it.
     const channelsCard = document.getElementById('graph-channels-card');
-    if (channelsCard) channelsCard.hidden = true;
+    if (channelsCard && !preserveCard) channelsCard.hidden = true;
 
     // Kick the cached Shadow-IT flag fetch (A4 rings); the promise makes
     // this a no-op after the first call, and _applyShadowFlagRings
@@ -773,7 +786,7 @@ function renderGraph(data, filterDisconnected = true, keepBuiltins = false) {
     // top-left corner of an invisible canvas. Remember the payload
     // and let switchView('graph') draw it once the view has size.
     if (!width || !height) {
-        _graphPending = { data, filterDisconnected };
+        _graphPending = { data, filterDisconnected, keepBuiltins, preserveCard };
         return;
     }
     _graphPending = null;
@@ -1289,7 +1302,9 @@ function showGraphSelection(d) {
     _renderSelectionFacts(d);
     card.hidden = false;
     card.dataset.nodeId = d.id;
-    card.dataset.nodeName = name;
+    // Blast Radius keys software/users by d.name (software names are
+    // lowercased server-side; display_name is presentation only).
+    card.dataset.nodeName = d.name != null ? d.name : name;
     card.dataset.nodeType = d.type;
     updateGraphSelectionPivots(d);
     _syncPinButton();
@@ -1684,8 +1699,12 @@ function highlightNode(targetNode) {
 function searchNodes() {
     const searchTerm = document.getElementById('search-input').value.trim();
     const nodeTypeFilter = document.getElementById('node-type-filter').value;
-    const platformFilter = document.getElementById('platform-filter').value;
-    const teamFilter = document.getElementById('team-filter').value;
+    // Read the shared scope module: on a deep link the selects are still
+    // unpopulated when loadGraph routes here, so the DOM value would drop
+    // team/platform from the query.
+    const _tp = TeamPlatformScope.get();
+    const platformFilter = (_tp.platform && _tp.platform !== 'all') ? _tp.platform : 'all';
+    const teamFilter = (_tp.team && _tp.team !== 'all') ? _tp.team : 'all';
 
     // Cross-view label scope. Read FIRST so the early-return below
     // can include it — otherwise a user with active label scope
@@ -1734,6 +1753,7 @@ function searchNodes() {
                     return;
                 }
 
+                _resetGraphTrail();
                 if (data.nodes && data.nodes.length > 0) {
                     currentData = { nodes: data.nodes, links: data.links };
                     renderGraph(currentData, false);
@@ -1793,9 +1813,7 @@ function performLocalFiltering(searchTerm, nodeTypeFilter, platformFilter) {
     if (nodeTypeFilter === 'all') {
         filteredNodes = matchingNodes;
     } else if (nodeTypeFilter === 'host') {
-        filteredNodes = matchingNodes.filter(node =>
-            node.type === 'host' || node.type === 'user' || node.type === 'software'
-        );
+        filteredNodes = matchingNodes.filter(node => node.type === 'host');
     } else if (nodeTypeFilter === 'software') {
         const platformHostIds = new Set(platformFilteredHosts.map(h => h.id));
         const connectedSoftwareIds = new Set();
@@ -1856,6 +1874,7 @@ function performLocalFiltering(searchTerm, nodeTypeFilter, platformFilter) {
     );
 
     currentData = { nodes: filteredNodes, links: filteredLinks };
+    _resetGraphTrail();
     renderGraph(currentData, false);
     showStatus(`Found ${filteredNodes.length} nodes, ${filteredLinks.length} connections`);
 }
@@ -1894,6 +1913,7 @@ function centerGraph() {
 
 function resetToOverview() {
     clearSearch();
+    if (typeof switchView === 'function') switchView('overview');
 }
 
 function resetPositions() {
@@ -1970,7 +1990,7 @@ const VIEWS = {
             if (_graphPending) {
                 const pending = _graphPending;
                 _graphPending = null;
-                renderGraph(pending.data, pending.filterDisconnected);
+                renderGraph(pending.data, pending.filterDisconnected, pending.keepBuiltins, pending.preserveCard);
             } else if (simulation) {
                 const host = document.getElementById('graph');
                 const resized = !_graphSize || !host
@@ -1993,10 +2013,15 @@ const VIEWS = {
     },
     'blast-radius': {
         onEnter() {
+            if (typeof loadLabels === 'function') loadLabels();
             if (typeof _blastEntitiesStale !== 'undefined' && _blastEntitiesStale) {
                 _blastEntitiesStale = false;
                 if (typeof loadBlastEntities === 'function') loadBlastEntities();
                 return;
+            }
+            if (typeof _blastLastData !== 'undefined' && _blastLastData
+                && typeof renderBlastDiagram === 'function') {
+                renderBlastDiagram(_blastLastData);
             }
             const list = document.getElementById('blast-entity-list');
             if (list && list.children.length <= 1) loadBlastEntities();
@@ -2023,6 +2048,7 @@ const VIEWS = {
     },
     'shadow-it': {
         onEnter() {
+            if (typeof loadLabels === 'function') loadLabels();
             if (!window.shadowITLoaded) {
                 window.shadowITLoaded = true;
                 loadShadowITDetections();
@@ -2031,18 +2057,14 @@ const VIEWS = {
     },
     extensions: {
         onEnter() {
-            if (!window._extensionsLoaded) {
-                window._extensionsLoaded = true;
-                loadExtensions();
-            }
+            window._extensionsLoaded = true;
+            loadExtensions();
         },
     },
     'ide-extensions': {
         onEnter() {
-            if (!window._ideExtensionsLoaded) {
-                window._ideExtensionsLoaded = true;
-                loadIDEExtensions();
-            }
+            window._ideExtensionsLoaded = true;
+            loadIDEExtensions();
         },
     },
     changes: {
@@ -2138,6 +2160,7 @@ function _blastScopeQS() {
 }
 
 function loadBlastEntities() {
+    clearTimeout(searchTimeout);
     const type = document.getElementById('blast-type-selector').value;
     const listContainer = document.getElementById('blast-entity-list');
     listContainer.innerHTML = '<div class="loading-state">Loading...</div>';
@@ -2163,6 +2186,7 @@ function loadBlastEntities() {
             _applyPendingBlastSeed();
         })
         .catch(err => {
+            if (!isLatest()) return;
             console.error("Error loading entities:", err);
             listContainer.innerHTML = '<div class="loading-state" style="color: var(--danger);">Error loading entities</div>';
         });
@@ -2188,7 +2212,16 @@ function renderBlastList(entities, autoSelect) {
                 <div class="entity-meta">${escapeHtml(entity.details || '')}</div>
             </div>
         `;
+        item.tabIndex = 0;
+        item.setAttribute('role', 'button');
+        item.classList.toggle('active', entity.name === selectedEntityId);
         item.onclick = () => selectBlastEntity(entity, item);
+        item.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                e.preventDefault();
+                selectBlastEntity(entity, item);
+            }
+        });
         listContainer.appendChild(item);
     });
 
@@ -2196,7 +2229,8 @@ function renderBlastList(entities, autoSelect) {
     // diagram until something was clicked. Seed the first entity on
     // the initial load; an explicit pick (Graph → Blast radius) has
     // already set selectedEntityId and wins.
-    if (autoSelect && !selectedEntityId) {
+    const hasSelected = entities.some((e) => e.name === selectedEntityId);
+    if (autoSelect && !hasSelected) {
         // Skip UUIDs and names with no visible letter/digit (Fleet reports
         // some software named just U+200E).
         const starter = entities.find((e) => /[\p{L}\p{N}]/u.test(e.name) && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(e.name)) || entities[0];
@@ -2212,8 +2246,16 @@ function renderBlastList(entities, autoSelect) {
 function _applyPendingBlastSeed() {
     if (!_blastPendingSeed) return;
     const seed = _blastPendingSeed;
-    const idx = blastEntities.findIndex((e) => e.type === seed.type && e.name === seed.id);
-    if (idx === -1) return;
+    const want = String(seed.id || '').toLowerCase();
+    const idx = blastEntities.findIndex((e) => e.type === seed.type
+        && (e.name === seed.id || String(e.name || '').toLowerCase() === want));
+    if (idx === -1) {
+        // Seed absent from this scope: clear it and restore the unscoped
+        // list so the sidebar is not stuck showing a one-result search.
+        _blastPendingSeed = null;
+        loadBlastEntities();
+        return;
+    }
     const listContainer = document.getElementById('blast-entity-list');
     const items = listContainer.querySelectorAll('.entity-item');
     if (!items[idx]) return;
@@ -2247,6 +2289,7 @@ function filterBlastEntities() {
                 renderBlastList(results);
             })
             .catch(err => {
+                if (!isLatest()) return;
                 listContainer.innerHTML = '<div class="loading-state" style="color: var(--danger);">Error searching</div>';
             });
     }, 300);
@@ -2295,11 +2338,16 @@ function calculateBlastRadius(type, id, label) {
     const isLatest = beginRequest('blast');
     _beginLoading('blast', `Calculating blast radius for ${id}...`);
     fetch(`/api/blast-radius?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}&team=${encodeURIComponent(teamFilter)}&ignore_defaults=${ignoreDefaults}${exclusionParams}${labelParams}`)
-        .then(res => res.json())
+        .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.error) {
+                throw new Error(data.message || data.error || `HTTP ${res.status}`);
+            }
+            return data;
+        })
         .then(data => {
             if (!isLatest()) return;
             _endLoading('blast');
-            if (data.error) throw new Error(data.error);
             updateBlastMetrics(data);
             renderBlastDiagram(data);
             updateBlastDetails(data);
@@ -2310,8 +2358,33 @@ function calculateBlastRadius(type, id, label) {
             if (!isLatest()) return;
             _endLoading('blast');
             console.error("Blast radius error:", err);
-            showStatus("Error calculating blast radius", true);
+            _clearBlastResults();
+            showStatus(err.message ? `Error calculating blast radius: ${err.message}` : 'Error calculating blast radius', true);
         });
+}
+
+// A failed calculation must not leave the previous seed's metrics, diagram
+// or enabled CSV export on screen under the newly highlighted seed.
+function _clearBlastResults() {
+    _blastLastData = null;
+    const exp = document.getElementById('blast-export-csv-btn');
+    if (exp) exp.disabled = true;
+    ['metric-host-reach', 'metric-user-impact', 'metric-lateral-movement', 'metric-platform-diversity'].forEach((id) => {
+        const v = document.getElementById(id);
+        if (v) v.textContent = '—';
+        const b = document.getElementById(id + '-bar');
+        if (b) b.style.width = '0%';
+    });
+    const cascade = document.getElementById('impact-cascade');
+    if (cascade) cascade.innerHTML = '';
+    const radar = document.getElementById('radar-chart');
+    if (radar) radar.innerHTML = '';
+    const details = document.getElementById('blast-details-content');
+    if (details) details.innerHTML = '';
+    const ctx = document.getElementById('blast-seed-context');
+    if (ctx) ctx.hidden = true;
+    const title = document.getElementById('blast-seed-title');
+    if (title) title.textContent = '—';
 }
 
 function openExclusionSettings() {
@@ -2493,7 +2566,7 @@ function renderPostureReport(meta, shadow, ooda, enrich) {
     }
 
     // ---- Enrichment coverage ----
-    if (enrich) {
+    if (enrich && typeof enrich.software_total === 'number') {
         const cat = enrich.categorized_live || 0;
         const total = enrich.software_total || (meta && meta.software) || 0;
         const pct = total > 0 ? Math.round((cat / total) * 1000) / 10 : null;
@@ -2793,6 +2866,23 @@ const TeamPlatformScope = (function () {
     };
 })();
 
+// Any shared scope change must invalidate/reload the secondary views that
+// also read it: Shadow IT (team/platform/software scope) and Blast Radius
+// (team/platform/labels), even when the change came from Clear scope or a
+// saved view while the view was active.
+function _scopeChangedInvalidateViews() {
+    const shadowView = document.getElementById('shadow-it-view');
+    const shadowActive = !!(shadowView && shadowView.classList.contains('active'));
+    if (window.shadowITLoaded) {
+        if (shadowActive && typeof loadShadowITDetections === 'function') {
+            loadShadowITDetections();
+        } else {
+            window.shadowITLoaded = false;
+        }
+    }
+    if (typeof _scheduleBlastEntitiesRefresh === 'function') _scheduleBlastEntitiesRefresh();
+}
+
 function _initTeamPlatformScope() {
     const wire = (id, field) => {
         const el = document.getElementById(id);
@@ -2813,11 +2903,7 @@ function _initTeamPlatformScope() {
             && typeof _scheduleGraphRefresh === 'function') {
             _scheduleGraphRefresh('team-platform-scope');
         }
-        // Shadow IT loads once per page; force a truthful reload on the
-        // next entry when the scope changed while the view was hidden.
-        const shadowView = document.getElementById('shadow-it-view');
-        const shadowActive = !!(shadowView && shadowView.classList.contains('active'));
-        if (!shadowActive && window.shadowITLoaded) window.shadowITLoaded = false;
+        if (origin !== 'sync') _scopeChangedInvalidateViews();
     });
 }
 if (document.readyState !== 'loading') {
@@ -3096,9 +3182,15 @@ function _scheduleGraphRefresh(reason) {
 // Subscribe Graph-view refresh to SessionLabelScope changes.
 // SessionLabelScope is defined earlier in this module; safe to call
 // at module load time.
-SessionLabelScope.subscribe(() => { if (!_scopeHashPaused) _scheduleGraphRefresh('label-scope-change'); });
+SessionLabelScope.subscribe(() => {
+    if (!_scopeHashPaused) _scheduleGraphRefresh('label-scope-change');
+    _scopeChangedInvalidateViews();
+});
 // Same for the software taxonomy scope (category/family/vendor/...).
-SoftwareScope.subscribe(() => { if (!_scopeHashPaused) _scheduleGraphRefresh('software-scope-change'); });
+SoftwareScope.subscribe(() => {
+    if (!_scopeHashPaused) _scheduleGraphRefresh('software-scope-change');
+    _scopeChangedInvalidateViews();
+});
 
 // Graph view label picker — popover toggled from the toolbar
 // "Labels" button. Closes on outside click and Escape.
@@ -3111,6 +3203,12 @@ function toggleGraphLabelsPopover(forceState) {
         : pop.hidden;
     pop.hidden = !willOpen;
     btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    if (willOpen) {
+        const search = pop.querySelector('.label-search');
+        if (search) search.focus();
+    } else if (pop.contains(document.activeElement) || document.activeElement === btn) {
+        btn.focus();
+    }
 }
 document.addEventListener('click', e => {
     const pop = document.getElementById('graph-labels-popover');
@@ -3120,7 +3218,11 @@ document.addEventListener('click', e => {
     toggleGraphLabelsPopover(false);
 });
 document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') toggleGraphLabelsPopover(false);
+    const pop = document.getElementById('graph-labels-popover');
+    if (e.key === 'Escape' && pop && !pop.hidden) {
+        e.stopImmediatePropagation();
+        toggleGraphLabelsPopover(false);
+    }
 });
 
 // Toolbar count badge — shows the active label count next to the
@@ -3278,7 +3380,20 @@ function createLabelWidget(container, opts) {
     }
 
     function renderList() {
+        if (!elList) return;
+        // A listbox may only contain options; loading/error/empty panels are
+        // not options, so drop the listbox role while they are displayed.
+        const _setListRole = (hasOptions) => {
+            if (hasOptions) {
+                elList.setAttribute('role', 'listbox');
+                elList.setAttribute('aria-multiselectable', 'true');
+            } else {
+                elList.setAttribute('role', 'presentation');
+                elList.removeAttribute('aria-multiselectable');
+            }
+        };
         if (state.loading) {
+            _setListRole(false);
             elList.innerHTML = `
                 <div class="label-skeleton">
                     <div class="label-skeleton-row"></div>
@@ -3289,6 +3404,7 @@ function createLabelWidget(container, opts) {
             return;
         }
         if (state.error) {
+            _setListRole(false);
             elList.innerHTML = `
                 <div class="label-stale-banner" style="border-left-color:var(--danger);background:rgba(229,72,77,0.1);">
                     <strong style="color:var(--danger);">Backend unavailable.</strong><br>
@@ -3297,6 +3413,7 @@ function createLabelWidget(container, opts) {
             return;
         }
         if (state.labels.length === 0) {
+            _setListRole(false);
             elList.innerHTML = `
                 <div class="label-empty">
                     <strong>No labels yet</strong>
@@ -3309,6 +3426,7 @@ function createLabelWidget(container, opts) {
             ? state.labels.filter(l => l.name.toLowerCase().includes(q))
             : state.labels;
         if (filtered.length === 0) {
+            _setListRole(false);
             elList.innerHTML = `
                 <div class="label-search-empty">
                     No labels match &ldquo;${escapeHtml(state.search)}&rdquo;.
@@ -3316,6 +3434,7 @@ function createLabelWidget(container, opts) {
                 </div>`;
             return;
         }
+        _setListRole(true);
         elList.innerHTML = filtered.map(lbl => {
             const sel = state.selected.has(lbl.name);
             const stale = lbl.last_label_sync_status &&
@@ -3557,11 +3676,19 @@ function createLabelWidget(container, opts) {
             state.labels = await _fetchLabels(false);
             state.loading = false;
             // Drop selections for labels that no longer exist (Fleet
-            // deletion / 7-day reap).
+            // deletion / 7-day reap), and publish the pruned set back to
+            // the shared scope so the rail/URL/API do not keep a ghost label.
             const live = new Set(state.labels.map(l => l.name));
+            const beforePrune = state.selected.size;
             Array.from(state.selected).forEach(n => {
                 if (!live.has(n)) state.selected.delete(n);
             });
+            if (state.selected.size !== beforePrune) {
+                SessionLabelScope.set({
+                    labels: Array.from(state.selected),
+                    label_op: state.mode,
+                });
+            }
         } catch (e) {
             state.loading = false;
             state.error = 'Memgraph is unreachable. Retry shortly.';
@@ -3851,8 +3978,9 @@ function setBlastChartMode(mode) {
     _blastChartMode = mode === 'radar' ? 'radar' : 'cascade';
     document.querySelectorAll('.chart-switch-btn').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.chart === _blastChartMode);
+        btn.setAttribute('aria-pressed', String(btn.dataset.chart === _blastChartMode));
     });
-    if (_blastLastData) renderBlastDiagram(_blastLastData);
+    if (_blastLastData && _isBlastViewActive()) renderBlastDiagram(_blastLastData);
 }
 
 function drawImpactCascade(data) {
@@ -4158,6 +4286,7 @@ function drawRadarChart(scores) {
     // a 60px margin clipped "User Impact" on a 700px-wide pane.
     const margin = 84;
     const radius = Math.min(width, height) / 2 - margin;
+    if (!fullWidth || !height || radius <= 0) return;
     const labelRadius = radius + 18;
 
     const svg = container.append("svg")
@@ -4264,8 +4393,10 @@ let shadowITData = null;
 // ========================================
 function _csvCell(value) {
     if (value === null || value === undefined) return '';
-    const s = Array.isArray(value) ? value.join('; ') : String(value);
-    // RFC 4180 quoting: every cell wrapped in quotes, embedded quotes doubled.
+    let s = Array.isArray(value) ? value.join('; ') : String(value);
+    // Neutralize spreadsheet formula injection (=, +, -, @) from host,
+    // software and user names before RFC 4180 quoting.
+    if (/^[=+\-@]/.test(s)) s = "'" + s;
     return '"' + s.replace(/"/g, '""') + '"';
 }
 
@@ -4416,6 +4547,9 @@ async function loadShadowITDetections() {
         if (exportBtn) exportBtn.disabled = !(data.detections && data.detections.length > 0);
     } catch (error) {
         console.error('Error loading Shadow IT detections:', error);
+        window.shadowITLoaded = false;
+        shadowITData = null;
+        renderShadowComposition({ summary: {}, detections: [] });
         showEmptyState('Error loading detections. Please try again.');
         const exportBtn = document.getElementById('shadow-export-csv-btn');
         if (exportBtn) exportBtn.disabled = true;
@@ -4892,7 +5026,7 @@ function showEmptyState(message) {
         <tr><td colspan="8">
             <div class="empty-state">
                 <div class="empty-state-icon">!</div>
-                <div>${message}</div>
+                <div>${escapeHtml(message)}</div>
             </div>
         </td></tr>`;
 }
@@ -4900,6 +5034,28 @@ function showEmptyState(message) {
 // ========================================
 // UTILITIES
 // ========================================
+// Clipboard copy with an execCommand fallback for non-secure HTTP origins
+// where navigator.clipboard is undefined (LAN dashboard deployments).
+function copyTextToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text);
+    }
+    return new Promise((resolve, reject) => {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand && document.execCommand('copy');
+            document.body.removeChild(ta);
+            if (ok) resolve(); else reject(new Error('copy command refused'));
+        } catch (e) { reject(e); }
+    });
+}
+
 // Per-view request sequencing: a slow earlier response must not paint
 // over a newer one. Usage: const isLatest = beginRequest('key');
 // then bail out of the response handler when !isLatest().
@@ -4997,7 +5153,7 @@ function togglePathfinder() {
     pathfinder.pickedFrom = null;
     pathfinder.pickedTo = null;
     const btn = document.getElementById('pathfinder-toggle');
-    if (btn) btn.classList.toggle('active', pathfinder.active);
+    if (btn) { btn.classList.toggle('active', pathfinder.active); btn.setAttribute('aria-pressed', String(pathfinder.active)); }
     if (pathfinder.active) {
         _pathStatus('Click two nodes to animate the shortest path (Esc to cancel)');
         _bindPathfinderClicks();
@@ -5074,12 +5230,16 @@ async function _runPathfinder(a, b) {
         const url = `/api/path?from=${encodeURIComponent(a.id)}&to=${encodeURIComponent(b.id)}&max_hops=4`;
         const r = await fetch(url);
         if (!r.ok) {
-            _pathStatus('No path found');
+            const err = await r.json().catch(() => ({}));
+            _pathStatus(err.message || err.error || `Path lookup failed (HTTP ${r.status})`);
+            d3.selectAll('#graph .node').classed('path-pick', false);
             return;
         }
         const data = await r.json();
         if (!data.ordered_ids || data.ordered_ids.length < 2) {
             _pathStatus('No path between selected nodes');
+            d3.selectAll('#graph .node').classed('path-pick', false);
+            _clearPathHighlights();
             return;
         }
         _animatePath(data);
@@ -5228,7 +5388,7 @@ function _addPulseRing(d) {
 function toggleClusters() {
     _clustersOn = !_clustersOn;
     const btn = document.getElementById('clusters-toggle');
-    if (btn) btn.classList.toggle('active', _clustersOn);
+    if (btn) { btn.classList.toggle('active', _clustersOn); btn.setAttribute('aria-pressed', String(_clustersOn)); }
     if (!simulation || !currentData) return;
     if (_clustersOn) {
         _applyClusterForces();
@@ -5772,7 +5932,8 @@ function _positionPopover(trigger) {
     const pop = document.getElementById('snap-popover');
     if (!pop) return;
     const r = trigger.getBoundingClientRect();
-    pop.style.width = Math.max(380, Math.min(460, r.width + 60)) + 'px';
+    const maxW = Math.max(240, window.innerWidth - 16);
+    pop.style.width = Math.min(maxW, Math.max(300, Math.min(460, r.width + 60))) + 'px';
     // Content is rendered first so offsetHeight is final, then clamp into
     // the viewport (flip above the trigger when there's no room below).
     let left = r.left;
@@ -5852,6 +6013,9 @@ function _wirePopoverEvents() {
     const popRows = () => Array.prototype.slice.call(list.querySelectorAll('.snap-pop-row'));
 
     search.addEventListener('input', _renderPopoverList);
+    pop.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); _closePicker(true); }
+    });
     search.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') { e.preventDefault(); _closePicker(true); return; }
         const rows = popRows();
@@ -5902,7 +6066,14 @@ function _wirePopoverEvents() {
             if (e.target.closest && e.target.closest('.snap-picker-trigger')) return;
             _closePicker(false);
         });
-        window.addEventListener('scroll', () => { if (_popRole) _closePicker(false); }, true);
+        window.addEventListener('scroll', (e) => {
+            if (!_popRole) return;
+            const p = document.getElementById('snap-popover');
+            // Scrolling inside the picker's own list must not close it
+            // (ArrowDown's scrollIntoView also fires a scroll event).
+            if (p && e.target && (e.target === p || (e.target.nodeType && p.contains(e.target)))) return;
+            _closePicker(false);
+        }, true);
     }
 }
 
@@ -6036,6 +6207,7 @@ function _wireChangesFilterUI() {
         const key = chip.getAttribute('data-bucket');
         _changesFilter.buckets[key] = !_changesFilter.buckets[key];
         chip.classList.toggle('active', _changesFilter.buckets[key]);
+        chip.setAttribute('aria-pressed', String(_changesFilter.buckets[key]));
         _applyChangesFilter();
     });
     typeGroup.addEventListener('click', (e) => {
@@ -6044,6 +6216,7 @@ function _wireChangesFilterUI() {
         const key = chip.getAttribute('data-type');
         _changesFilter.types[key] = !_changesFilter.types[key];
         chip.classList.toggle('active', _changesFilter.types[key]);
+        chip.setAttribute('aria-pressed', String(_changesFilter.types[key]));
         _applyChangesFilter();
     });
 }
@@ -6271,6 +6444,11 @@ function _applyChangesFilter() {
         let body = '';
         const filtered = matcherInfo.ok
             ? changed.filter(c => {
+                const typeBucket = c.type === 'host' ? 'hosts'
+                    : c.type === 'user' ? 'users'
+                    : c.type === 'software' ? 'software'
+                    : c.type === 'edge' ? 'edges' : null;
+                if (typeBucket && !_changesFilter.types[typeBucket]) return false;
                 if (matcherInfo.match(c.id)) return true;
                 if (!_changesFilter.searchDriftValues) return false;
                 const props = c.props_changed || {};
@@ -6293,7 +6471,8 @@ function _applyChangesFilter() {
                 const propKeys = Object.keys(c.props_changed || {});
                 const summaryStr = propKeys.slice(0, 3).map(k => {
                     const v = c.props_changed[k];
-                    return `${_highlight(k, matcherInfo)}: ${_highlight(JSON.stringify(v.old), matcherInfo)} → ${_highlight(JSON.stringify(v.new), matcherInfo)}`;
+                    const fmt = (x) => x === undefined ? 'undefined' : JSON.stringify(x);
+                    return `${_highlight(k, matcherInfo)}: ${_highlight(fmt(v.old), matcherInfo)} → ${_highlight(fmt(v.new), matcherInfo)}`;
                 }).join(' · ');
                 body += `<li>
                     <div>
@@ -6513,9 +6692,13 @@ function _wireEnricherUI() {
                 runBtn.textContent = 'Recheck started';
                 setTimeout(refreshEnricherStatus, 1500);
             } else if (r.status === 429) {
-                runBtn.textContent = 'Cooldown — try later';
+                const data = await r.json().catch(() => ({}));
+                runBtn.textContent = data.retry_after_sec
+                    ? `Cooldown — try in ${data.retry_after_sec}s`
+                    : 'Cooldown — try later';
             } else {
-                runBtn.textContent = `Failed (${r.status})`;
+                const data = await r.json().catch(() => ({}));
+                runBtn.textContent = data.error ? `Failed: ${data.error}` : `Failed (${r.status})`;
             }
         } catch (_e) {
             runBtn.textContent = 'Failed';
@@ -6547,11 +6730,6 @@ function _extSignalClass(signal) {
     return '';
 }
 
-function _extBadge(band) {
-    const safe = ['critical', 'high', 'medium', 'low'].includes(band) ? band : 'unassessed';
-    return `<span class="badge badge-${safe}">${escapeHtml((band || 'unassessed').toUpperCase())}</span>`;
-}
-
 // ---- extension family configuration ----
 // Browser Extensions and IDE Extensions share one controller. Each family
 // owns its list view DOM ids and API base; the detail modal and per-host
@@ -6568,8 +6746,8 @@ const EXT_VIEWS = {
             search: 'ext-search-input', risk: 'ext-risk-filter', store: 'ext-store-filter',
             builtin: 'ext-include-builtin', refresh: 'ext-refresh-btn', worker: 'ext-worker-line',
             total: 'ext-total', hosts: 'ext-hosts', critical: 'ext-critical', high: 'ext-high',
-            medium: 'ext-medium', low: 'ext-low', matrix: 'ext-matrix', matrixHint: 'ext-matrix-hint',
-            tbody: 'extensions-tbody',
+            medium: 'ext-medium', low: 'ext-low', unassessed: 'ext-unassessed',
+            matrix: 'ext-matrix', matrixHint: 'ext-matrix-hint', tbody: 'extensions-tbody',
         },
     },
     ide: {
@@ -6584,7 +6762,7 @@ const EXT_VIEWS = {
             builtin: null, refresh: 'ide-ext-refresh-btn', worker: 'ide-ext-worker-line',
             total: 'ide-ext-total', hosts: 'ide-ext-hosts', critical: 'ide-ext-critical',
             high: 'ide-ext-high', medium: 'ide-ext-medium', low: 'ide-ext-low',
-            matrix: 'ide-ext-matrix', matrixHint: 'ide-ext-matrix-hint',
+            unassessed: 'ide-ext-unassessed', matrix: 'ide-ext-matrix', matrixHint: 'ide-ext-matrix-hint',
             tbody: 'ide-extensions-tbody',
         },
     },
@@ -6626,6 +6804,7 @@ async function _loadExtensionFamily(family) {
         HOUND.countUp(document.getElementById(ids.high), Number(summary.high ?? 0));
         HOUND.countUp(document.getElementById(ids.medium), Number(summary.medium ?? 0));
         HOUND.countUp(document.getElementById(ids.low), Number(summary.low ?? 0));
+        HOUND.countUp(document.getElementById(ids.unassessed), Number(summary.unassessed ?? 0));
         HOUND.countUp(document.getElementById(ids.total), Number(summary.total ?? 0));
         HOUND.countUp(document.getElementById(ids.hosts), Number(summary.affected_hosts ?? 0));
 
@@ -6634,6 +6813,17 @@ async function _loadExtensionFamily(family) {
         _renderExtensionMatrix(data.extensions || [], cfg);
     } catch (error) {
         console.error(`Error loading ${cfg.title}:`, error);
+        if (cfg.family === 'ide') window._ideExtensionsLoaded = false;
+        else window._extensionsLoaded = false;
+        // Do not leave previous summary/matrix looking like this query's data.
+        [ids.total, ids.hosts, ids.critical, ids.high, ids.medium, ids.low, ids.unassessed].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = '—';
+        });
+        const matrix = document.getElementById(ids.matrix);
+        if (matrix) matrix.innerHTML = '<div class="ext-matrix-label" style="padding:8px 0;">Unavailable</div>';
+        const line = document.getElementById(ids.worker);
+        if (line) line.textContent = 'Worker: unavailable';
         const tbody = document.getElementById(ids.tbody);
         if (tbody) {
             tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><div class="empty-state-icon">&#9888;</div><div>${escapeHtml(error.message || 'Failed to load extensions')}</div></div></td></tr>`;
@@ -6801,9 +6991,9 @@ function _renderExtensionsTable(extensions, cfg) {
             <td><strong>${escapeHtml(ext.display_name || ext.name || ext.extension_key)}</strong>
                 <div class="text-sm" style="color: var(--text-tertiary);">${escapeHtml(truncateText(ext.extension_id || '', 34))}</div></td>
             <td class="text-sm">${storeCell}</td>
-            <td>${_extBadge(ext.risk_band)}${ext.risk_score != null ? ` <span class="text-sm text-secondary">${ext.risk_score}</span>` : ''}</td>
-            <td class="text-sm">${installs}</td>
-            <td>${ext.host_count || 0}</td>
+            <td>${_extBadge(ext.risk_band)}${ext.risk_score != null ? ` <span class="text-sm text-secondary">${escapeHtml(String(ext.risk_score))}</span>` : ''}</td>
+            <td class="text-sm">${escapeHtml(String(installs))}</td>
+            <td>${escapeHtml(String(ext.host_count || 0))}</td>
             <td class="text-sm">${escapeHtml(truncateText(publisher, 28))}${ext.publisher_reputable ? ' <span class="extension-signal good">known</span>' : ''}</td>
             <td class="text-sm">${signals || '<span style="color: var(--text-tertiary);">—</span>'}</td>
         `;
@@ -6814,11 +7004,13 @@ function _renderExtensionsTable(extensions, cfg) {
 async function showExtensionDetail(key, family) {
     if (!key) return;
     const cfg = _extCfg(family);
+    const isDetailLatest = beginRequest('extDetail');
     const modal = document.getElementById('extension-details-modal');
     const body = document.getElementById('extension-details-body');
     try {
         const resp = await fetch(`${cfg.api}/detail?key=${encodeURIComponent(key)}`);
         const data = await resp.json();
+        if (!isDetailLatest()) return;
         if (!resp.ok) throw new Error(data.error || 'not found');
         const ext = data.extension || {};
         const isIDE = cfg.family === 'ide' || ext.kind === 'ide_extension' || ['vscode', 'jetbrains', 'atom'].includes(String(ext.store || ''));
@@ -6850,7 +7042,7 @@ async function showExtensionDetail(key, family) {
                edition <strong>${escapeHtml(ext.extension_for || '—')}</strong> ·
                latest ${escapeHtml(ext.latest_version || '—')}`
             : `store <strong>${escapeHtml(ext.store || '—')}</strong> (${escapeHtml(ext.store_status || 'unknown')}) ·
-               latest ${escapeHtml(ext.latest_version || '—')} · MV${ext.manifest_version ?? '—'}`;
+               latest ${escapeHtml(ext.latest_version || '—')} · MV${escapeHtml(String(ext.manifest_version ?? '—'))}`;
 
         const capsHtml = isIDE
             ? ([
@@ -6866,9 +7058,9 @@ async function showExtensionDetail(key, family) {
         body.innerHTML = `
             <div class="detail-row">
                 <div class="detail-label">Risk</div>
-                <div class="detail-value">${_extBadge(ext.risk_band)} <strong style="margin-left:6px;">${ext.risk_score != null ? ext.risk_score : 'unassessed'}</strong>
+                <div class="detail-value">${_extBadge(ext.risk_band)} <strong style="margin-left:6px;">${ext.risk_score != null ? escapeHtml(String(ext.risk_score)) : 'unassessed'}</strong>
                     <span class="text-sm" style="color: var(--text-secondary); margin-left:8px;">
-                        capability ${ext.capability_score ?? '—'} · trust ${ext.trust_score ?? '—'} · threat ${ext.threat_score ?? '—'} · exposure ${ext.exposure_score ?? '—'}
+                        capability ${escapeHtml(String(ext.capability_score ?? '—'))} · trust ${escapeHtml(String(ext.trust_score ?? '—'))} · threat ${escapeHtml(String(ext.threat_score ?? '—'))} · exposure ${escapeHtml(String(ext.exposure_score ?? '—'))}
                     </span></div>
             </div>
             <div class="detail-row">
@@ -6921,6 +7113,7 @@ async function showExtensionDetail(key, family) {
         // The plain host table above stays if the removal preflight fails.
         _extRemovalLoad(ext.extension_key || key, data.hosts || [], cfg.family);
     } catch (error) {
+        if (!isDetailLatest()) return;
         showStatus(`Extension detail failed: ${error.message}`, true);
     }
 }
@@ -6960,7 +7153,7 @@ function closeExtensionDetails(event) {
 // One state object for the open detail modal. `pre` is the last uninstall
 // preflight reply; everything renders from it.
 const _extRemoval = {
-    key: null, family: 'browser', endpoint: '/api/extensions',
+    key: null, family: 'browser', endpoint: '/api/extensions', seq: 0,
     pre: null, paths: {}, selected: new Set(), block: true,
     confirming: false, busy: false, timer: null, openOutput: new Set(), scripts: null,
 };
@@ -6974,14 +7167,16 @@ const _EXT_OS_LABEL = { macos: 'macOS', linux: 'Linux', windows: 'Windows' };
 function _extRemovalStop() {
     if (_extRemoval.timer) clearInterval(_extRemoval.timer);
     _extRemoval.timer = null;
+    _extRemoval.seq++;
     _extRemoval.key = null;
 }
 
 async function _extRemovalLoad(key, detailHosts, family) {
     const cfg = _extCfg(family);
     _extRemovalStop();
+    const seq = _extRemoval.seq;
     Object.assign(_extRemoval, {
-        key, family: cfg.family, endpoint: cfg.api,
+        key, family: cfg.family, endpoint: cfg.api, seq,
         pre: null, paths: {}, selected: new Set(), block: true,
         confirming: false, busy: false, openOutput: new Set(), scripts: null,
     });
@@ -6993,11 +7188,12 @@ async function _extRemovalLoad(key, detailHosts, family) {
 // common case is one click on Remove plus one on Confirm.
 async function _extRemovalRefresh(preselect) {
     const key = _extRemoval.key;
+    const seq = _extRemoval.seq;
     if (!key) return;
     try {
         const resp = await fetch(`${_extRemoval.endpoint}/uninstall/preflight?key=${encodeURIComponent(key)}`);
         const data = await resp.json();
-        if (_extRemoval.key !== key) return;
+        if (_extRemoval.key !== key || _extRemoval.seq !== seq) return;
         if (!resp.ok) throw new Error(data.error || 'preflight failed');
         _extRemoval.pre = data;
         const eligible = (data.hosts || []).filter(h => h.eligible).map(h => h.fleet_host_id);
@@ -7010,6 +7206,9 @@ async function _extRemovalRefresh(preselect) {
         _extRemovalPollIfPending();
     } catch (error) {
         console.error('Extension removal preflight failed:', error);
+        // Re-render so a submit waiting on this refresh cannot stay stuck on
+        // disabled "Sending…" when the internal state has already cleared.
+        if (_extRemoval.pre && _extRemoval.key === key && _extRemoval.seq === seq) _extRemovalRender();
     }
 }
 
@@ -7023,12 +7222,13 @@ function _extRemovalPollIfPending() {
     if (_extRemoval.timer) return;
     _extRemoval.timer = setInterval(async () => {
         const key = _extRemoval.key;
+        const seq = _extRemoval.seq;
         const modal = document.getElementById('extension-details-modal');
         if (!key || !modal.classList.contains('visible')) { _extRemovalStop(); return; }
         try {
             const resp = await fetch(`${_extRemoval.endpoint}/uninstall/jobs?key=${encodeURIComponent(key)}`);
             const data = await resp.json();
-            if (!resp.ok || _extRemoval.key !== key) return;
+            if (!resp.ok || _extRemoval.key !== key || _extRemoval.seq !== seq) return;
             const byHost = new Map((data.jobs || []).map(j => [j.fleet_host_id, j]));
             let finished = false;
             (_extRemoval.pre.hosts || []).forEach(h => {
@@ -7081,7 +7281,7 @@ function _extJobCell(h) {
         + (open && job.output ? `<pre class="ext-remove-pre">${escapeHtml(job.output)}</pre>` : '');
 }
 
-function _extRemovalRender() {
+function _extRemovalRender(focusInfo) {
     const cell = document.getElementById('ext-hosts-cell');
     const pre = _extRemoval.pre;
     if (!cell || !pre) return;
@@ -7173,6 +7373,15 @@ function _extRemovalRender() {
         <div style="max-height: 240px; overflow-y: auto;">
             <table class="detections-table ext-remove-table"><thead>${head}</thead><tbody>${rows || '<tr><td colspan="6" class="text-sm text-secondary">No hosts</td></tr>'}</tbody></table>
         </div>${bar}${after}${scripts}`;
+    // Replacing innerHTML drops focus on the checkbox just toggled; put it
+    // back so keyboard multi-select works and the focus trap stays engaged.
+    if (focusInfo) {
+        const sel = focusInfo.host
+            ? `[data-ext-act="${focusInfo.act}"][data-host="${focusInfo.host}"]`
+            : `[data-ext-act="${focusInfo.act}"]`;
+        const el = cell.querySelector(sel);
+        if (el) el.focus();
+    }
 }
 
 async function _extRemovalToggleScript() {
@@ -7268,7 +7477,7 @@ function _extRemovalOnEvent(event) {
         _extRemovalSubmit();
         return;
     }
-    _extRemovalRender();
+    _extRemovalRender((act === 'pick' || act === 'block') ? { act, host: el.dataset.host } : { act });
 }
 
 function _wireExtensionsUI() {
@@ -7298,6 +7507,10 @@ function _wireExtensionsUI() {
                     showStatus(`Already refreshing — retry in ${data.retry_after_sec}s`);
                 } else if (resp.ok) {
                     showStatus(family === 'ide' ? 'IDE extension intel refresh queued' : 'Extension intel refresh queued');
+                    const viewId = family === 'ide' ? 'ide-extensions' : 'extensions';
+                    [2000, 6000].forEach((ms) => setTimeout(() => {
+                        if (activeView === viewId) _loadExtensionFamily(family);
+                    }, ms));
                 } else {
                     const data = await resp.json();
                     showStatus(data.error || 'Refresh failed', true);
@@ -7848,6 +8061,8 @@ function _wireExtensionsUI() {
                 legend.querySelector('[data-band="high"]').textContent = HOUND.fmt.int(summary.high || 0);
                 legend.querySelector('[data-band="medium"]').textContent = HOUND.fmt.int(summary.medium || 0);
                 legend.querySelector('[data-band="low"]').textContent = HOUND.fmt.int(summary.low || 0);
+                const unEl = legend.querySelector('[data-band="unassessed"]');
+                if (unEl) unEl.textContent = HOUND.fmt.int(summary.unassessed || 0);
             }
             const hostsEl = $('ov-ext-hosts');
             if (hostsEl) hostsEl.textContent = `on ${HOUND.fmt.int(summary.affected_hosts || 0)} hosts`;
@@ -7855,13 +8070,15 @@ function _wireExtensionsUI() {
                 { value: Number(summary.critical || 0), color: 'var(--danger)' },
                 { value: Number(summary.high || 0), color: 'var(--warning)' },
                 { value: Number(summary.medium || 0), color: 'var(--caution)' },
-                { value: Number(summary.low || 0), color: 'var(--text-tertiary)' },
-            ], total, `${total} extensions: ${summary.critical || 0} critical, ${summary.high || 0} high`);
+                { value: Number(summary.low || 0), color: 'var(--success)' },
+                { value: Number(summary.unassessed || 0), color: 'var(--text-tertiary)' },
+            ], total, `${total} extensions: ${summary.critical || 0} critical, ${summary.high || 0} high, ${summary.unassessed || 0} unassessed`);
         }
 
         // ---- fleet delta ----
-        if (snapR.status === 'fulfilled' && Array.isArray(snapR.value) && snapR.value.length) {
-            const snaps = snapR.value;
+        const snapsAvail = snapR.status === 'fulfilled' && Array.isArray(snapR.value) ? snapR.value : [];
+        if (snapsAvail.length) {
+            const snaps = snapsAvail;
             const latest = snaps[0];
             const previous = snaps[1] || null;
             const ageEl = $('ov-delta-age');
@@ -7869,17 +8086,21 @@ function _wireExtensionsUI() {
             ['hosts', 'users', 'software'].forEach((key) => {
                 setDelta(key, previous ? Number(latest[key] || 0) - Number(previous[key] || 0) : null);
             });
-
-            // Staleness is a truth signal: amber dot after 3h, grey if
-            // there is no snapshot at all.
+        }
+        // Staleness is a truth signal, even when snapshot listing failed or
+        // no snapshot exists: amber after 3h, grey when graph is disconnected
+        // or there is no snapshot at all, green when live and fresh.
+        {
             const dot = $('overview-live-dot');
             const eye = $('overview-eyebrow-text');
-            const ageMs = latest.ts ? Date.now() - new Date(latest.ts).getTime() : Infinity;
+            const latest = snapsAvail.length ? snapsAvail[0] : null;
+            const ageMs = latest && latest.ts ? Date.now() - new Date(latest.ts).getTime() : Infinity;
             const offline = metaR.status !== 'fulfilled' || !metaR.value || metaR.value.connected === false;
-            if (dot) dot.className = 'live-dot' + (offline ? ' offline' : (ageMs > 3 * 3600 * 1000 ? ' stale' : ''));
+            if (dot) dot.className = 'live-dot' + (offline ? ' offline' : (!latest ? ' stale' : (ageMs > 3 * 3600 * 1000 ? ' stale' : '')));
             if (eye) {
                 eye.textContent = offline ? 'Graph disconnected'
-                    : (ageMs > 3 * 3600 * 1000 ? `Fleet snapshot · ${HOUND.fmt.relativeTime(latest.ts)}` : 'Live fleet graph');
+                    : (!latest ? 'No fleet snapshot yet'
+                        : (ageMs > 3 * 3600 * 1000 ? `Fleet snapshot · ${HOUND.fmt.relativeTime(latest.ts)}` : 'Live fleet graph'));
             }
         }
 
@@ -8093,7 +8314,9 @@ function _wireExtensionsUI() {
                 if (activeView !== 'graph' || !currentData.nodes.length) return;
                 clearTimeout(graphResizeTimer);
                 graphResizeTimer = setTimeout(() => {
-                    if (activeView === 'graph') renderGraph(currentData);
+                    if (activeView === 'graph') {
+                        renderGraph(currentData, _graphRenderOpts.filterDisconnected, _graphRenderOpts.keepBuiltins, true);
+                    }
                 }, 250);
             });
         }
@@ -8165,6 +8388,11 @@ document.addEventListener('DOMContentLoaded', function () {
     // Esc also closes popovers (modals are handled by HOUND).
     document.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape') return;
+        // An open modal or command palette owns Escape; do not also clear
+        // the graph selection underneath it.
+        if (document.querySelector('.modal-overlay.visible')) return;
+        const cmdk = document.getElementById('cmdk');
+        if (cmdk && !cmdk.hidden) return;
         const pop = document.getElementById('enricher-popover');
         if (pop) pop.hidden = true;
         HOUND.tooltip.hide();
@@ -8192,7 +8420,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const id = card && card.dataset.nodeId;
         if (!id) return;
         try {
-            await navigator.clipboard.writeText(id);
+            await copyTextToClipboard(id);
             HOUND.toast('Node ID copied', { type: 'success', duration: 2400 });
         } catch (err) {
             HOUND.toast('Copy failed — clipboard blocked', { type: 'error' });
@@ -8381,9 +8609,18 @@ function renderSoftwareTreemap() {
         .data(root.leaves())
         .enter().append('g')
         .attr('class', 'sw-cell')
+        .attr('tabindex', 0)
+        .attr('role', 'button')
+        .attr('aria-label', (d) => `${d.data.name}: ${d.data.sub || d.data.value || ''}`)
         .attr('transform', (d) => `translate(${d.x0},${d.y0})`)
         .style('cursor', 'pointer')
-        .on('click', (event, d) => _swTileClick(d.data));
+        .on('click', (event, d) => _swTileClick(d.data))
+        .on('keydown', (event, d) => {
+            if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+                event.preventDefault();
+                _swTileClick(d.data);
+            }
+        });
 
     cell.append('rect')
         .attr('width', (d) => Math.max(0, d.x1 - d.x0))
@@ -8424,7 +8661,11 @@ function _swTileClick(tile) {
         return;
     }
     if (!tile.scope) return;
-    SoftwareScope.set(tile.scope);
+    // A treemap tile is a complete taxonomy choice; replace prior
+    // category/family/vendor fields instead of intersecting them.
+    SoftwareScope.set(Object.assign({
+        category: '', family: '', vendor: '', kinds: '', source: '', risk_bands: ''
+    }, tile.scope));
     const label = Object.entries(tile.scope).map(([k, v]) => `${k}=${v}`).join(', ');
     HOUND.toast('Scoped the Graph to ' + label, { type: 'success', duration: 2200 });
     switchView('graph');
@@ -8908,7 +9149,7 @@ function _openNodeCtxMenu(event, d) {
     copyB.textContent = 'Copy node ID';
     copyB.addEventListener('click', () => {
         _closeNodeCtxMenu();
-        navigator.clipboard.writeText(d.id)
+        copyTextToClipboard(d.id)
             .then(() => HOUND.toast('Node ID copied', { type: 'success', duration: 1800 }))
             .catch(() => HOUND.toast('Copy failed — clipboard blocked', { duration: 1800 }));
     });
@@ -9748,14 +9989,18 @@ function _initGraphLayoutMode() {
     bind('click', 'b21', function (event) {
         const c = document.getElementById('graph-selection');
         const type = c.dataset.nodeType;
-        const id = c.dataset.nodeName;
+        const id = c.dataset.nodeName || c.dataset.nodeId;
+        if (type !== 'software' && type !== 'user') {
+            showStatus('Blast Radius supports software and user seeds', true);
+            return;
+        }
         // Carry the pick into the Blast Radius sidebar so the entity is
         // pre-selected there, not just in the diagram. Only when the seed
         // is not already picked — re-clicking the button must not clobber
         // the operator's current selection with a fresh auto-pick.
         const current = document.getElementById('blast-type-selector');
         const alreadyPicked = selectedEntityId && id === selectedEntityId;
-        if (!alreadyPicked && current && (type === 'software' || type === 'user')) {
+        if (!alreadyPicked && current) {
             current.value = type;
             _blastPendingSeed = { type: type, id: id };
         }

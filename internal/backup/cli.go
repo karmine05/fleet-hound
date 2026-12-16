@@ -36,12 +36,27 @@ rebuild it with "fleethound etl --full-scan" after a restore if needed.
 env: BACKUP_DIR, BACKUP_RETAIN_DAYS (default 30), BACKUP_RETAIN_MAX (default 50)
 `
 
+// optionalNameFlag distinguishes an absent flag from an explicitly empty
+// value (--verify= means verify all; the plain flag default is absent).
+type optionalNameFlag struct {
+	set   bool
+	value string
+}
+
+func (f *optionalNameFlag) String() string { return f.value }
+func (f *optionalNameFlag) Set(s string) error {
+	f.set = true
+	f.value = s
+	return nil
+}
+
 // Main is `fleethound backup [flags]`. Returns the exit code.
 func Main(args []string) int {
 	fs := flag.NewFlagSet("fleethound backup", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, cliUsage) }
 	doList := fs.Bool("list", false, "list backups")
-	verify := fs.String("verify", "", "verify one backup by name (pass --verify= to verify all)")
+	var verify optionalNameFlag
+	fs.Var(&verify, "verify", "verify one backup by name (pass --verify= to verify all)")
 	verifyAll := fs.Bool("verify-all", false, "verify every backup")
 	restore := fs.String("restore", "", "restore a backup by name")
 	yes := fs.Bool("yes", false, "skip the restore confirmation prompt")
@@ -77,9 +92,9 @@ func Main(args []string) int {
 	switch {
 	case *doList:
 		return listCmd(outDir)
-	case *verify != "":
-		return verifyCmd(outDir, []string{*verify})
-	case *verifyAll:
+	case verify.set && verify.value != "":
+		return verifyCmd(outDir, []string{verify.value})
+	case *verifyAll || verify.set:
 		archives, err := List(outDir)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "backup verify failed:", err)

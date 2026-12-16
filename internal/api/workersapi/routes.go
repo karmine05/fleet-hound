@@ -41,13 +41,13 @@ func Register(mux *http.ServeMux, d *app.Deps) {
 	mux.HandleFunc("GET /api/ooda/findings", rt.oodaFindings)
 	mux.HandleFunc("GET /api/ooda/cycles", rt.oodaCycles)
 	mux.HandleFunc("GET /api/extensions", rt.extensions)
-	mux.HandleFunc("GET /api/extensions/status", rt.extensionsStatus)
+	mux.HandleFunc("GET /api/extensions/status", func(w http.ResponseWriter, r *http.Request) { rt.extensionsStatusFamily(w, r, false) })
 	mux.HandleFunc("POST /api/extensions/refresh", rt.extensionsRefresh)
 	mux.HandleFunc("GET /api/extensions/detail", rt.extensionDetail)
 	// Same inventory/detail/worker endpoints for the IDE extension family
 	// (VS Code family: VS Code, Cursor, Windsurf, VSCodium, ...).
 	mux.HandleFunc("GET /api/ide-extensions", func(w http.ResponseWriter, r *http.Request) { rt.extensionsFamily(w, r, true) })
-	mux.HandleFunc("GET /api/ide-extensions/status", rt.extensionsStatus)
+	mux.HandleFunc("GET /api/ide-extensions/status", func(w http.ResponseWriter, r *http.Request) { rt.extensionsStatusFamily(w, r, true) })
 	mux.HandleFunc("POST /api/ide-extensions/refresh", func(w http.ResponseWriter, r *http.Request) { rt.extensionsRefreshFamily(w, r, true) })
 	mux.HandleFunc("GET /api/ide-extensions/detail", func(w http.ResponseWriter, r *http.Request) { rt.extensionDetailFamily(w, r, true) })
 }
@@ -119,6 +119,10 @@ func (rt *routes) fire(w http.ResponseWriter, enabled bool, disabledMsg string,
 	}
 	fired, retryAfter := fireFn(path, cooldown)
 	if !fired {
+		if retryAfter <= 0 {
+			httpx.Error(w, http.StatusInternalServerError, "Failed to signal worker trigger")
+			return
+		}
 		httpx.WriteJSON(w, http.StatusTooManyRequests, map[string]any{
 			"error": "Rate limited", "retry_after_sec": int(retryAfter),
 		})
@@ -539,12 +543,19 @@ func (rt *routes) extensionsFamily(w http.ResponseWriter, r *http.Request, ide b
 		"extensions": extensions,
 		"summary":    summary,
 		"total":      summary["total"],
-		"worker":     rt.extensionStatusSnapshot(),
+		"worker":     rt.extensionStatusSnapshotFor(ide),
 		"family":     map[bool]string{false: "browser", true: "ide"}[ide],
 	})
 }
 
 func (rt *routes) extensionStatusSnapshot() map[string]any {
+	return rt.extensionStatusSnapshotFor(false)
+}
+
+// extensionStatusSnapshotFor scopes the per-store coverage to the requested
+// family so the Browser tab does not list VS Code/JetBrains/Atom stores and
+// the IDE tab does not list browser stores.
+func (rt *routes) extensionStatusSnapshotFor(ide bool) map[string]any {
 	c := rt.cfg()
 	// queue_remaining comes from the worker's status file: due-ness needs
 	// fingerprints and cache ages, so no per-request query can compute it.
@@ -552,14 +563,29 @@ func (rt *routes) extensionStatusSnapshot() map[string]any {
 	if snap == nil {
 		snap = map[string]any{"running": false, "queue_remaining": 0, "last_error": nil}
 	}
+	if cov, ok := snap["coverage"].([]any); ok {
+		filtered := make([]any, 0, len(cov))
+		for _, raw := range cov {
+			row, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			store, _ := row["store"].(string)
+			isIDE := store == "vscode" || store == "jetbrains" || store == "atom"
+			if isIDE == ide {
+				filtered = append(filtered, row)
+			}
+		}
+		snap["coverage"] = filtered
+	}
 	snap["enabled"] = c.ExtensionWorkerEnabled
 	snap["interval_sec"] = c.ExtensionWorkerIntervalSec
 	return snap
 }
 
-func (rt *routes) extensionsStatus(w http.ResponseWriter, r *http.Request) {
+func (rt *routes) extensionsStatusFamily(w http.ResponseWriter, r *http.Request, ide bool) {
 	rt.d.EnsureExtensionWorker()
-	httpx.WriteJSON(w, http.StatusOK, rt.extensionStatusSnapshot())
+	httpx.WriteJSON(w, http.StatusOK, rt.extensionStatusSnapshotFor(ide))
 }
 
 func (rt *routes) extensionsRefresh(w http.ResponseWriter, r *http.Request) {

@@ -15,7 +15,8 @@ import (
 // labelsQueryHead/Tail wrap the optional `l.query AS query` select: the
 // osquery text is only fetched behind ?include_query=true.
 const labelsQueryHead = `
-                MATCH (l:Label)<-[r:HAS_LABEL]-(:Host)
+                MATCH (l:Label)
+                OPTIONAL MATCH (l)<-[r:HAS_LABEL]-(:Host)
                 WITH l, count(r) AS live_host_count
                 RETURN l.fleet_id AS fleet_id,
                        l.name AS name,
@@ -160,8 +161,10 @@ func getLabelScopeCount(d *app.Deps, w http.ResponseWriter, r *http.Request) {
 		"alt_count":    nil,
 		"alt_label_op": nil,
 	}
-	// With one label AND and OR are equivalent, so alt needs >= 2.
-	if includeAlt && len(labelNames) >= 2 {
+	// With one label AND and OR are equivalent, so alt needs >= 2. A
+	// composite ?expr filter has no single label_op to flip; computing an
+	// alternate from unrelated args would report a count under another filter.
+	if includeAlt && len(labelNames) >= 2 && strings.TrimSpace(args.Get("expr")) == "" {
 		altOp := "AND"
 		if labelOp == "AND" {
 			altOp = "OR"

@@ -143,7 +143,7 @@ func LoadWebviz() *Webviz {
 		OODAStatusPath:    Str("OODA_STATUS_PATH", in("ooda_status.json")),
 		OODACyclesPath:    Str("OODA_CYCLES_PATH", in("ooda_cycles.jsonl")),
 		OODAFindingsPath:  Str("OODA_FINDINGS_PATH", in("ooda_findings.json")),
-		OODAStatePath:     Str("OODA_STATE_PATH", in(".state.json")),
+		OODAStatePath:     Str("OODA_STATE_PATH", StateFile()),
 		OODASnapshotDir:   Str("OODA_SNAPSHOT_DIR", snap),
 
 		Insecure: Bool("INSECURE", false),

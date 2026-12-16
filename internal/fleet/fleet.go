@@ -34,10 +34,15 @@ var ReservedOSLabelNames = map[string]struct{}{
 	"iPadOS": {}, "Fedora Linux": {}, "Android": {},
 }
 
-// maxBodyBytes bounds one Fleet response in memory. Python had no cap; a
-// 500-host populate_software page is tens of MB, so 1 GiB only stops a
-// runaway or hostile server from exhausting the process.
-const maxBodyBytes = 1 << 30
+// maxBodyBytes bounds one Fleet response in memory. A populate_software
+// host payload is ~10 MB per host on real fleets; the page size below caps a
+// response around 150 MB, and 256 MiB leaves headroom while still stopping a
+// runaway or hostile server from exhausting the 2 GiB container.
+const maxBodyBytes = 256 << 20
+
+// errBodyTooLarge is returned by do() for an oversized response. It must not
+// be retried: five 256 MB downloads would turn one oversized page into an OOM.
+var errBodyTooLarge = errors.New("response body too large")
 
 // response is the subset of requests.Response the python code used.
 type response struct {
@@ -99,7 +104,7 @@ func do(ctx context.Context, c *http.Client, req *http.Request, timeout time.Dur
 		return nil, fmt.Errorf("read body: %w", err)
 	}
 	if len(body) > maxBodyBytes {
-		return nil, fmt.Errorf("response body exceeds %d bytes", maxBodyBytes)
+		return nil, fmt.Errorf("%w: exceeds %d bytes", errBodyTooLarge, maxBodyBytes)
 	}
 	return &response{status: resp.StatusCode, header: resp.Header, body: body}, nil
 }
@@ -244,9 +249,9 @@ func (e *Extractor) get(ctx context.Context, path string, params url.Values, tim
 		req.Header.Set("Accept", "application/json")
 		resp, err := do(ctx, e.client, req, time.Duration(timeoutSec)*time.Second)
 		if err != nil {
-			if isTLSError(err) {
+			if isTLSError(err) || errors.Is(err, errBodyTooLarge) {
 				if e.Debug {
-					slog.Error("SSL error", "path", path, "err", err)
+					slog.Error("non-retryable request error", "path", path, "err", err)
 				}
 				return nil
 			}
@@ -423,9 +428,12 @@ func (e *Extractor) ExtractTeams(ctx context.Context) ([]map[string]any, error) 
 	return teams, nil
 }
 
-// hostPerPage is the page size of one /hosts fetch (populate_software pages
-// are heavy, so Fleet's default 500 stays).
-const hostPerPage = 500
+// hostPerPage is the page size of one /hosts fetch. populate_software pages
+// are heavy (~10 MB per host): a 500-host page reached 354 MB for 34 hosts
+// and, decoded plus cleaned copies, OOM-killed the 2 GiB webviz container on
+// --full-scan. Five hosts per page keeps both the raw response and decoded
+// page bounded; the full scan still pages through every host.
+const hostPerPage = 5
 
 // ExtractHostPages replaces the extract_host_pages generator: yields one page
 // (~500 hosts) at a time. A non-nil error ends the sequence (python raised
@@ -489,6 +497,10 @@ func (e *Extractor) ExtractHostPages(ctx context.Context, teamIDs []int, since s
 					yield(nil, fmt.Errorf("Fleet /hosts returned invalid JSON team=%d page=%d", teamID, page))
 					return
 				}
+				// The decoded map retains all strings/structures; drop the
+				// raw JSON body now so it can be collected before ingestion
+				// copies the page.
+				resp.body = nil
 				raw := objects(data["hosts"])
 				valid, stop := filterHosts(raw, current)
 				if len(valid) > 0 && !yield(valid, nil) {
@@ -504,7 +516,22 @@ func (e *Extractor) ExtractHostPages(ctx context.Context, teamIDs []int, since s
 				// meta from list replies, so there a short page is the only stop
 				// signal (the same rule paginate() uses for every other list).
 				if meta, ok := data["meta"].(map[string]any); ok {
-					if more, _ := meta["has_next_results"].(bool); !more {
+					// Fleet 4 nests pagination under meta.pagination; older
+					// proxies answered meta.has_next_results flat. Check both
+					// before trusting a negative (a missing key used to stop
+					// a >1-page walk after page 0).
+					more, found := meta["has_next_results"].(bool)
+					if !found {
+						if pg, ok := meta["pagination"].(map[string]any); ok {
+							more, found = pg["has_next_results"].(bool)
+						}
+					}
+					if !found {
+						// Unknown meta shape: fall back to the short-page rule.
+						if len(raw) < hostPerPage {
+							break
+						}
+					} else if !more {
 						break
 					}
 				} else if len(raw) < hostPerPage {

@@ -117,7 +117,7 @@ func (s *Server) handleViewsSave(w http.ResponseWriter, r *http.Request) {
 // handleViewsDelete removes a named view (DELETE /api/views/{name}).
 func (s *Server) handleViewsDelete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" || len([]rune(name)) > 100 {
+	if name == "" || len([]rune(name)) > 100 || strings.ContainsAny(name, "\n\r") {
 		httpx.Error(w, http.StatusBadRequest, "Invalid view name")
 		return
 	}

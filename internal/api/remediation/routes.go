@@ -112,9 +112,18 @@ func (rt *routes) lookup(ctx context.Context, key string, ide bool) (*extension,
 	if ide {
 		where = ideExtWhere
 	}
+	// Legacy extension nodes without extension_key are exposed by the
+	// inventory under the synthetic key "name:<software name>"; accept that key
+	// here too while still refusing arbitrary software names.
+	match := "s.extension_key = $key"
+	params := map[string]any{"key": key}
+	if strings.HasPrefix(key, "name:") {
+		match = "(s.extension_key = $key OR (coalesce(s.extension_key, '') = '' AND s.name = $name_fallback))"
+		params["name_fallback"] = strings.TrimPrefix(key, "name:")
+	}
 	rows, err := rt.d.DB.Query(ctx, `
         MATCH (s:Software)
-        WHERE s.extension_key = $key AND `+where+`
+        WHERE `+match+` AND `+where+`
         OPTIONAL MATCH (s)-[r:INSTALLED_ON]->(h:Host)
         RETURN s.store AS store, s.extension_id AS extension_id,
                coalesce(s.display_name, s.name) AS display_name,
@@ -127,7 +136,7 @@ func (rt *routes) lookup(ctx context.Context, key string, ide bool) (*extension,
                    team_name: h.team_name,
                    version: r.version
                }) AS hosts
-    `, map[string]any{"key": key})
+    `, params)
 	if err != nil {
 		return nil, fmt.Errorf("extension lookup: %w", err)
 	}
@@ -374,6 +383,10 @@ func (rt *routes) scriptFamily(w http.ResponseWriter, r *http.Request, ide bool)
 	}
 	ext := rt.load(w, r, key, ide)
 	if ext == nil {
+		return
+	}
+	if reason := ext.unsupported(); reason != "" {
+		httpx.Error(w, http.StatusUnprocessableEntity, reason)
 		return
 	}
 	osName := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("os")))

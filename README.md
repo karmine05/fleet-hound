@@ -138,7 +138,7 @@ chmod 600 .env
 ./start.sh
 ```
 
-`start.sh` builds the image, starts both containers, waits for Memgraph and the dashboard healthcheck, and prints the OODA status. The dashboard is published to `127.0.0.1:8080` only.
+`start.sh` builds the image, starts both containers, waits for Memgraph and the dashboard healthcheck, and prints the OODA status. The dashboard is published on `0.0.0.0:8080` (reachable locally at `http://127.0.0.1:8080`).
 
 **3. Pull the first baseline**
 

@@ -251,7 +251,7 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 	global, err := db.Single(ctx, `
             MATCH (h:Host)
             WITH count(h) AS total_hosts, count(DISTINCT h.team_id) AS total_teams
-            MATCH (u:User)-[:USES]->(:Host)
+            OPTIONAL MATCH (u:User)-[:USES]->(:Host)
             RETURN total_hosts, total_teams, count(DISTINCT u) AS total_users
         `, nil)
 	if err != nil {
@@ -259,20 +259,30 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 	}
 	field := func(rec map[string]any, k string) int64 {
 		if rec == nil {
-			return 1
+			return 0
 		}
 		v, _ := graphdb.AsInt64(rec[k])
 		return v
 	}
 	globalTeams := field(global, "total_teams")
 	scoped := global
-	if teamFilter != "all" {
+	if teamFilter != "all" || strings.TrimSpace(labelFrag) != "" {
+		where := "1=1"
+		scopedParams := map[string]any{}
+		if teamFilter != "all" {
+			where += " AND toString(h.team_id) = $team_id"
+			scopedParams["team_id"] = teamFilter
+		}
+		where += labelFrag
+		for k, v := range labelParams {
+			scopedParams[k] = v
+		}
 		scoped, err = db.Single(ctx, `
-                MATCH (h:Host) WHERE toString(h.team_id) = $team_id
-                WITH count(h) as total_hosts
-                OPTIONAL MATCH (u:User)-[:USES]->(h:Host) WHERE toString(h.team_id) = $team_id
-                RETURN total_hosts, count(DISTINCT u) as total_users
-            `, map[string]any{"team_id": teamFilter})
+                MATCH (h:Host) WHERE `+where+`
+                WITH count(h) AS total_hosts
+                OPTIONAL MATCH (u:User)-[:USES]->(h:Host) WHERE `+where+`
+                RETURN total_hosts, count(DISTINCT u) AS total_users
+            `, scopedParams)
 		if err != nil {
 			return err
 		}

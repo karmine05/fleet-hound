@@ -203,8 +203,12 @@ func pythonOnlySyntax(err error) bool {
 		return strings.HasPrefix(se.Expr, "(?<=") || strings.HasPrefix(se.Expr, "(?<!")
 	case syntax.ErrInvalidEscape: // \1-\9 backreference, \Z
 		return len(se.Expr) == 2 && (se.Expr[1] >= '1' && se.Expr[1] <= '9' || se.Expr[1] == 'Z')
-	case syntax.ErrInvalidRepeatOp: // possessive a++ a*+ a?+ (python 3.11+)
-		return len(se.Expr) == 2 && se.Expr[1] == '+'
+	case syntax.ErrInvalidRepeatOp: // possessive a++ a*+ a?+ a{2}+ (python 3.11+)
+		if len(se.Expr) == 2 && se.Expr[1] == '+' {
+			return true
+		}
+		trimmed := strings.TrimSuffix(se.Expr, "+")
+		return trimmed != se.Expr && braceQuant.MatchString(trimmed)
 	}
 	return false
 }

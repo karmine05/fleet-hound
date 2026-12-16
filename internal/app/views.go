@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"syscall"
 
 	"github.com/karmine05/fleet-hound/internal/workerutil"
@@ -110,12 +111,10 @@ func (s *ViewStore) Upsert(ctx context.Context, e ViewEntry) ([]ViewEntry, error
 		if !replaced {
 			entries = append(entries, e)
 		}
-		// Newest first; evict from the tail.
-		for i := 1; i < len(entries); i++ {
-			for j := i; j > 0 && entries[j].Ts > entries[j-1].Ts; j-- {
-				entries[j], entries[j-1] = entries[j-1], entries[j]
-			}
-		}
+		// Newest first; evict from the tail. Full sort (not insertion from
+		// index 1) so a replaced entry whose timestamp is older than its old
+		// neighbours still lands in the right place.
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].Ts > entries[j].Ts })
 		if len(entries) > ViewStoreCap {
 			entries = entries[:ViewStoreCap]
 		}

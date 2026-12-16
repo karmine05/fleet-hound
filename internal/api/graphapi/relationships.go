@@ -258,14 +258,16 @@ func sharedNeighborsQuery(ctx context.Context, db *graphdb.DB,
 		ids = append(ids, id)
 		t1, _ := rec.Get("t1")
 		if typ := firstRelType(t1); typ != "" {
+			src, tgt := canonicalLinkEndpoints(aID, id, typ)
 			links = append(links, map[string]any{
-				"source": aID, "target": id, "type": linkTypeForRel(typ),
+				"source": src, "target": tgt, "type": linkTypeForRel(typ),
 			})
 		}
 		t2, _ := rec.Get("t2")
 		if typ := firstRelType(t2); typ != "" {
+			src, tgt := canonicalLinkEndpoints(id, bID, typ)
 			links = append(links, map[string]any{
-				"source": id, "target": bID, "type": linkTypeForRel(typ),
+				"source": src, "target": tgt, "type": linkTypeForRel(typ),
 			})
 		}
 	}
