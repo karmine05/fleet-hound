@@ -245,6 +245,7 @@ const HOUND = window.HOUND = (() => {
             let startedAt = Date.now();
             let timer = null;
             const startTimer = () => {
+                if (timer) clearTimeout(timer);
                 startedAt = Date.now();
                 timer = setTimeout(() => dismissToast(el), remaining);
             };
@@ -454,6 +455,7 @@ const HOUND = window.HOUND = (() => {
         donut,
         store,
         toast,
+        dismissToast,
         tooltip,
         skeletonLines,
         installModalBehaviour,
@@ -463,7 +465,23 @@ const HOUND = window.HOUND = (() => {
 // showStatus() predates toasts. Keep the name as a shim so the ~40
 // existing call sites keep working; new code should call HOUND.toast.
 function showStatus(message, isError) {
-    HOUND.toast(message, { type: isError ? 'error' : 'info' });
+    return HOUND.toast(message, { type: isError ? 'error' : 'info' });
+}
+
+// Transient loading notifications are keyed so the matching response can
+// dismiss them; otherwise "Loading data..." lingered next to the result toast.
+const _loadingToasts = new Map();
+function _beginLoading(key, message) {
+    _endLoading(key);
+    const el = HOUND.toast(message, { type: 'info', duration: 0 });
+    if (el) _loadingToasts.set(key, el);
+    return el;
+}
+function _endLoading(key) {
+    const el = _loadingToasts.get(key);
+    if (!el) return;
+    _loadingToasts.delete(key);
+    HOUND.dismissToast(el);
 }
 
 // ========================================
@@ -649,7 +667,8 @@ function loadGraph() {
         searchNodes();
         return;
     }
-    showStatus('Loading data...');
+    const isLatest = beginRequest('graph');
+    _beginLoading('graph', 'Loading data...');
 
     const params = _buildGraphScopeParams();
     const qs = params.toString();
@@ -667,6 +686,8 @@ function loadGraph() {
             return response.json();
         })
         .then(data => {
+            if (!isLatest()) return;
+            _endLoading('graph');
             if (data.error) throw new Error(data.message || data.error);
             allGraphData = data;
             _resetGraphTrail();
@@ -684,6 +705,8 @@ function loadGraph() {
             renderGraph(renderData);
         })
         .catch(error => {
+            if (!isLatest()) return;
+            _endLoading('graph');
             console.error('Error loading graph:', error);
             let errorMsg = error.message;
             if (errorMsg.includes('Memory limit exceeded') || errorMsg.includes('too large')) {
@@ -1517,12 +1540,13 @@ function expandNodeConnections(clickedNode) {
 
     const isLatestExpand = beginRequest('expand');
     if (clickedNode.type === 'host') {
-        showStatus(`Loading software for ${clickedNode.name}...`);
+        _beginLoading('expand', `Loading software for ${clickedNode.name}...`);
         const fidQS = clickedNode.fleet_host_id != null ? `?fleet_host_id=${encodeURIComponent(clickedNode.fleet_host_id)}` : '';
         fetch(`/api/host/${encodeURIComponent(clickedNode.name)}/software${fidQS}`)
             .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
             .then(hostData => {
                 if (!isLatestExpand()) return;
+                _endLoading('expand');
                 hostData = hostData.nodes.length > GRAPH_RENDER_BUDGET ? capGraphForRender(hostData, GRAPH_RENDER_BUDGET) : hostData;
                 _pushGraphTrail(clickedNode.display_name || clickedNode.name || 'host');
                 currentData = hostData;
@@ -1534,6 +1558,8 @@ function expandNodeConnections(clickedNode) {
                 showStatus(`${clickedNode.name}: ${hostData.nodes.filter(n => n.type === 'software').length} software packages`);
             })
             .catch(error => {
+                if (!isLatestExpand()) return;
+                _endLoading('expand');
                 console.error('Error loading host data:', error);
                 showStatus('Error loading host details', true);
                 findAndShowConnections(clickedNode, allGraphData);
@@ -1541,11 +1567,12 @@ function expandNodeConnections(clickedNode) {
 
     } else if (clickedNode.type === 'software') {
         const softwareLabel = clickedNode.display_name || clickedNode.name;
-        showStatus(`Loading hosts with ${softwareLabel}...`);
+        _beginLoading('expand', `Loading hosts with ${softwareLabel}...`);
         fetch(`/api/software/${encodeURIComponent(clickedNode.name)}/hosts`)
             .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
             .then(softwareData => {
                 if (!isLatestExpand()) return;
+                _endLoading('expand');
                 softwareData = softwareData.nodes.length > GRAPH_RENDER_BUDGET ? capGraphForRender(softwareData, GRAPH_RENDER_BUDGET) : softwareData;
                 _pushGraphTrail(softwareLabel + ' hosts');
                 currentData = softwareData;
@@ -1558,6 +1585,8 @@ function expandNodeConnections(clickedNode) {
                 showStatus(`${softwareLabel} on ${hostCount} hosts`);
             })
             .catch(error => {
+                if (!isLatestExpand()) return;
+                _endLoading('expand');
                 console.error('Error loading software data:', error);
                 showStatus('Error loading software details', true);
                 findAndShowConnections(clickedNode, allGraphData);
@@ -1569,11 +1598,12 @@ function expandNodeConnections(clickedNode) {
         // exist inline inside peer/member payloads, so the generic
         // findAndShowConnections fallback below would find nothing for them.
         const hubLabel = clickedNode.display_name || clickedNode.name || clickedNode.id;
-        showStatus(`Loading software in ${hubLabel}...`);
+        _beginLoading('expand', `Loading software in ${hubLabel}...`);
         fetch(`/api/correlate?id=${encodeURIComponent(clickedNode.id)}&peers=members`)
             .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
             .then(hubData => {
                 if (!isLatestExpand()) return;
+                _endLoading('expand');
                 hubData = hubData.nodes.length > GRAPH_RENDER_BUDGET ? capGraphForRender(hubData, GRAPH_RENDER_BUDGET) : hubData;
                 _pushGraphTrail(hubLabel + ' members');
                 currentData = hubData;
@@ -1585,6 +1615,8 @@ function expandNodeConnections(clickedNode) {
                 showStatus(`${hubLabel}: ${memberCount} software`);
             })
             .catch(error => {
+                if (!isLatestExpand()) return;
+                _endLoading('expand');
                 console.error('Error loading hub members:', error);
                 showStatus('Error loading hub members', true);
                 findAndShowConnections(clickedNode, allGraphData);
@@ -1689,13 +1721,14 @@ function searchNodes() {
         if (nodeTypeFilter !== 'all' && searchTerm) statusMsg += ` in ${nodeTypeFilter}s`;
         if (platformFilter !== 'all') statusMsg += ` on ${platformFilter}`;
         if (_hasLabelScope) statusMsg += ` (scoped to ${_scope.labels.length} label${_scope.labels.length === 1 ? '' : 's'})`;
-        showStatus(statusMsg + '...');
+        _beginLoading('graph', statusMsg + '...');
 
         const isLatest = beginRequest('graph');
         fetch(`/api/search?${searchParam}${typeParam}${platformParam}${teamParam}${labelsParam}${modeParam}${caseParam}${_softwareScopeQuerySuffix()}`)
             .then(response => response.json())
             .then(data => {
                 if (!isLatest()) return;
+                _endLoading('graph');
                 if (data.error) {
                     showStatus(`Search Error: ${data.message || data.error}`, true);
                     return;
@@ -1717,6 +1750,8 @@ function searchNodes() {
                 }
             })
             .catch(error => {
+                if (!isLatest()) return;
+                _endLoading('graph');
                 console.error('Error searching:', error);
                 // The local fallback only knows type/platform/text — it
                 // cannot honor team or label scope, so refuse to silently
@@ -1831,15 +1866,15 @@ function clearSearch() {
     searchMode = 'wildcard';
     caseSensitive = false;
     _syncSearchModeButtons();
-    // 'local': syncs the selects + rail but skips the graph refetch —
-    // clearSearch re-renders from the unscoped cache it already holds.
-    TeamPlatformScope.set({ team: 'all', platform: 'all' }, 'local');
+    // Reset the shared team/platform scope without scheduling a second
+    // refresh, then re-fetch the unscoped graph so Clear can never show the
+    // previous scope's cached allGraphData (the old code reused a scoped
+    // cache and labelled it "All data").
+    TeamPlatformScope.set({ team: 'all', platform: 'all' }, 'hash');
     _writeScopeHash();
     d3.selectAll('.node').classed('highlight-node', false);
     d3.selectAll('.link').classed('highlight-link', false);
-    currentData = allGraphData;
-    renderGraph(allGraphData);
-    showStatus(`All data: ${allGraphData.nodes.length} nodes, ${allGraphData.links.length} connections`);
+    loadGraph();
 }
 
 function centerGraph() {
@@ -1859,7 +1894,6 @@ function centerGraph() {
 
 function resetToOverview() {
     clearSearch();
-    loadGraph();
 }
 
 function resetPositions() {
@@ -1899,14 +1933,13 @@ function exportAsCSV() {
     if (!currentData || currentData.nodes.length === 0) { showStatus('No data to export', true); return; }
     let csv = '# NODES\nid,name,type,details\n';
     currentData.nodes.forEach(node => {
-        const details = (node.details || '').replace(/"/g, '""');
-        csv += `"${node.id}","${node.name}","${node.type}","${details}"\n`;
+        csv += [_csvCell(node.id), _csvCell(node.name), _csvCell(node.type), _csvCell(node.details || '')].join(',') + '\n';
     });
     csv += '\n# RELATIONSHIPS\nsource,target,type\n';
     currentData.links.forEach(link => {
         const sourceId = typeof link.source === 'object' ? link.source.id : link.source;
         const targetId = typeof link.target === 'object' ? link.target.id : link.target;
-        csv += `"${sourceId}","${targetId}","${link.type || 'CONNECTED'}"\n`;
+        csv += [_csvCell(sourceId), _csvCell(targetId), _csvCell(link.type || 'CONNECTED')].join(',') + '\n';
     });
     const dataBlob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(dataBlob);
@@ -2237,8 +2270,6 @@ function calculateBlastRadius(type, id, label) {
     const blastWidget = document.querySelector('.label-widget[data-view="blast"]');
     const labelScope = readLabelFilter(blastWidget);
 
-    showStatus(`Calculating blast radius for ${id}...`);
-
     let exclusionParams = '';
     if (ignoreDefaults) {
         const allExcluded = [...new Set([...DEFAULT_ACCOUNTS, ...customExclusions])];
@@ -2254,10 +2285,12 @@ function calculateBlastRadius(type, id, label) {
     // It is cleared once the sidebar list actually applies it, or when the
     // sidebar list itself picks an entity.
     const isLatest = beginRequest('blast');
+    _beginLoading('blast', `Calculating blast radius for ${id}...`);
     fetch(`/api/blast-radius?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}&team=${encodeURIComponent(teamFilter)}&ignore_defaults=${ignoreDefaults}${exclusionParams}${labelParams}`)
         .then(res => res.json())
         .then(data => {
             if (!isLatest()) return;
+            _endLoading('blast');
             if (data.error) throw new Error(data.error);
             updateBlastMetrics(data);
             renderBlastDiagram(data);
@@ -2266,6 +2299,8 @@ function calculateBlastRadius(type, id, label) {
             showStatus(`Blast radius calculated for ${id}`);
         })
         .catch(err => {
+            if (!isLatest()) return;
+            _endLoading('blast');
             console.error("Blast radius error:", err);
             showStatus("Error calculating blast radius", true);
         });
@@ -2283,7 +2318,7 @@ function closeExclusionSettings() {
 function saveExclusionSettings() {
     const input = document.getElementById('custom-exclusion-list').value;
     customExclusions = input.split(',').map(s => s.trim()).filter(s => s.length > 0);
-    localStorage.setItem('customExclusions', JSON.stringify(customExclusions));
+    try { localStorage.setItem('customExclusions', JSON.stringify(customExclusions)); } catch (e) { /* storage blocked */ }
     closeExclusionSettings();
     if (document.getElementById('ignore-defaults-toggle').checked) calculateBlastRadius();
     showStatus(`Saved ${customExclusions.length} custom exclusions`);
@@ -2477,11 +2512,16 @@ function loadExclusionSettings() {
     // Storage can be blocked entirely (Safari "block all cookies",
     // private windows, enterprise policy). A throw here would abort
     // the whole DOMContentLoaded handler and leave a blank shell.
+    customExclusions = [];
     try {
         const saved = localStorage.getItem('customExclusions');
         if (saved) {
-            try { customExclusions = JSON.parse(saved); }
-            catch (e) { customExclusions = []; }
+            try {
+                const parsed = JSON.parse(saved);
+                if (Array.isArray(parsed)) {
+                    customExclusions = parsed.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
+                }
+            } catch (e) { customExclusions = []; }
         }
     } catch (e) {
         customExclusions = [];
@@ -3658,7 +3698,8 @@ function updateBlastMetrics(data) {
     setMetric('metric-host-reach', metrics.host_reach || 0, totals.hosts, 'hosts impacted');
     setMetric('metric-user-impact', metrics.user_impact || 0, totals.users, 'users affected');
     // Lateral movement uses GLOBAL host count for normalization (cross-team danger).
-    setMetric('metric-lateral-movement', metrics.lateral_movement || 0, totals.hosts, '2nd-degree hosts');
+    setMetric('metric-lateral-movement', metrics.lateral_movement || 0,
+        totals.global_hosts || totals.hosts, '2nd-degree hosts');
     // Platform diversity caps at 3 conceptually (windows/darwin/linux).
     setMetric('metric-platform-diversity', metrics.platform_diversity || 0, 3, 'OS platforms');
 }
@@ -3814,11 +3855,12 @@ function drawImpactCascade(data) {
 
     const details = data.details || {};
     const metrics = data.metrics || {};
+    const seed = data.seed || {};
     const hosts = details.hosts || [];
     const users = details.users || [];
     const platforms = details.platforms || [];
-    const seedName = (metrics.display_name || metrics.name || data.id || details.name || blastSeedLabel || 'Selected entity');
-    const seedType = (metrics.type || data.type || (String(data.id || '').startsWith('user_') ? 'user' : 'software'));
+    const seedName = (seed.display_name || metrics.display_name || metrics.name || blastSeedLabel || seed.id || data.id || 'Selected entity');
+    const seedType = (seed.type || metrics.type || (String(seed.id || data.id || '').startsWith('user_') ? 'user' : 'software'));
 
     const rect = host.getBoundingClientRect();
     const w = Math.max(320, rect.width || 520);
@@ -4032,15 +4074,18 @@ function updateBlastDetails(data) {
         const infoContent = document.createElement('div');
         infoContent.className = 'info-block';
 
-        if (metrics.category && metrics.category.length > 0) {
-            infoContent.innerHTML += `
+        if (metrics.category) {
+            const cats = Array.isArray(metrics.category) ? metrics.category : [metrics.category];
+            if (cats.length > 0) {
+                infoContent.innerHTML += `
                 <div style="margin-bottom: var(--space-2);">
                     <div class="info-label">Categories</div>
                     <div style="display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1);">
-                        ${metrics.category.map(cat => `<span class="tag">${escapeHtml(cat)}</span>`).join('')}
+                        ${cats.map(cat => `<span class="tag">${escapeHtml(cat)}</span>`).join('')}
                     </div>
                 </div>
             `;
+            }
         }
 
         if (metrics.description) {
@@ -4656,6 +4701,11 @@ function showDetectionDetails(detection) {
     const safeRiskClass = safeBand || (['high', 'medium', 'low'].includes(detection.risk_level) ? detection.risk_level : 'low');
     const safeRiskLabel = safeBand ? safeBand.toUpperCase() : (detection.risk_level || '').toUpperCase();
     const safeScoreTxt = safeBand && detection.risk_score !== null && detection.risk_score !== undefined ? ` &middot; ${Number(detection.risk_score)}` : '';
+    // Default-account and swarm rows name a user/host, not software: the
+    // whitelist endpoint matches software titles, so offering Authorize there
+    // would silently whitelist a username or hostname instead.
+    const canAuthorize = detection.detection_type !== 'builtin_account'
+        && detection.detection_type !== 'new_swarm';
     const platforms = (detection.platforms || []).filter(Boolean).map(escapeHtml).join(', ');
     const hostsHtml = (detection.affected_hosts || []).map(h => `<div style="padding: 1px 0;">&#8226; ${escapeHtml(h)}</div>`).join('');
     const usersList = detection.affected_users || [];
@@ -4751,12 +4801,12 @@ function showDetectionDetails(detection) {
         </div>
         <div style="margin-top: var(--space-5); text-align: right;">
             ${graphId ? `<button class="btn btn-ghost" id="graph-jump-btn">View on graph →</button>` : ''}
-            <button class="btn btn-success" id="authorize-btn"${graphId ? ' style="margin-left: var(--space-2);"' : ''}>
+            ${canAuthorize ? `<button class="btn btn-success" id="authorize-btn"${graphId ? ' style="margin-left: var(--space-2);"' : ''}>
                 Authorize Software
             </button>
             <div style="font-size: var(--text-xs); color: var(--text-tertiary); margin-top: var(--space-1);">
                 Whitelists this software from future alerts
-            </div>
+            </div>` : ''}
         </div>
     `;
 
@@ -4902,9 +4952,9 @@ async function refreshTopbarMeta() {
         const data = await r.json();
         if (!data || typeof data.hosts !== 'number') { pill.hidden = true; return; }
         pill.innerHTML = `
-            <strong>${escapeHtml(String(data.hosts))}</strong> hosts ·
-            <strong>${escapeHtml(String(data.users))}</strong> users ·
-            <strong>${escapeHtml(String(data.software))}</strong> software`;
+            <strong>${escapeHtml(Number(data.hosts).toLocaleString())}</strong> hosts ·
+            <strong>${escapeHtml(Number(data.users).toLocaleString())}</strong> users ·
+            <strong>${escapeHtml(Number(data.software).toLocaleString())}</strong> software`;
         pill.hidden = false;
     } catch (_e) {
         pill.hidden = true;
@@ -5913,15 +5963,19 @@ async function runDiff() {
     results.innerHTML = '<div class="changes-empty">Computing diff…</div>';
     if (bar) bar.hidden = true;
     _lastDiffData = null;
+    const isLatest = beginRequest('diff');
     try {
         const r = await fetch(`/api/diff?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+        if (!isLatest()) return;
         if (!r.ok) {
             results.innerHTML = `<div class="changes-empty">Diff failed (${r.status})</div>`;
             return;
         }
         const data = await r.json();
+        if (!isLatest()) return;
         _renderDiff(data);
     } catch (e) {
+        if (!isLatest()) return;
         console.error(e);
         results.innerHTML = '<div class="changes-empty">Diff request failed</div>';
     }
@@ -6317,8 +6371,6 @@ async function _jumpToCorrelation(typedId) {
 // ========================================
 // ENRICHER STATUS PILL
 // ========================================
-let _enricherTimer = null;
-
 async function refreshEnricherStatus() {
     const pill = document.getElementById('enricher-pill');
     if (!pill) return;
@@ -6634,7 +6686,10 @@ function _renderExtensionWorkerLine(worker) {
     if (!line) return;
     if (!worker) { line.textContent = 'Worker: unavailable'; return; }
     const state = worker.enabled ? (worker.running ? 'running' : 'idle') : 'disabled';
-    const tick = worker.last_tick_iso ? worker.last_tick_iso.replace('T', ' ').slice(0, 16) : 'never';
+    const lastTick = worker.last_tick_iso
+        || (worker.last_cycle && worker.last_cycle.tick_iso)
+        || '';
+    const tick = lastTick ? lastTick.replace('T', ' ').slice(0, 16) : 'never';
     const err = worker.last_error ? ` · last error: ${worker.last_error}` : '';
     const feeds = (worker.threat_feeds || []).map(f =>
         `${f.name} ${Number(f.entries || 0).toLocaleString()} IDs${f.error ? ` (${f.error})` : ''}`).join(', ');
@@ -7496,6 +7551,12 @@ function _wireExtensionsUI() {
         const phases = (cycle && cycle.phases) || [];
         const doneNames = new Set(phases.filter((p) => p.ok).map((p) => p.name));
         const failed = phases.find((p) => !p.ok) || null;
+        // status.running means the supervisor loop is alive (always true for
+        // the leader); cycle_running/status.last_phase mean a cycle is
+        // actually in flight. Treating the two as one disabled Run now forever
+        // and left the last step highlighted as "active".
+        const cycleRunning = !!(status.cycle_running
+            ?? (status.running && status.last_phase));
 
         steps.forEach((step) => {
             const name = step.dataset.phase;
@@ -7509,8 +7570,8 @@ function _wireExtensionsUI() {
             if (failed && failed.name === name) {
                 step.classList.add('failed');
             } else if (doneNames.has(name)) {
-                step.classList.add(status.running && name === 'act' ? 'active' : 'done');
-            } else if (status.running && phases.length && name === phases[phases.length - 1].name) {
+                step.classList.add(cycleRunning && name === 'act' ? 'active' : 'done');
+            } else if (cycleRunning && phases.length && name === phases[phases.length - 1].name) {
                 step.classList.add('active');
             }
         });
@@ -7523,8 +7584,8 @@ function _wireExtensionsUI() {
             return;
         }
 
-        if (runBtn) runBtn.disabled = !!status.running;
-        if (runBtn) runBtn.textContent = status.running ? 'Running…' : 'Run now';
+        if (runBtn) runBtn.disabled = cycleRunning;
+        if (runBtn) runBtn.textContent = cycleRunning ? 'Running…' : 'Run now';
 
         if (!cycle) {
             meta.textContent = `Cycle #${status.next_cycle_id || 1} queued · interval ${Math.round((status.interval_sec || 0) / 60)}m`;
@@ -7532,7 +7593,7 @@ function _wireExtensionsUI() {
         }
 
         const parts = [];
-        if (status.running) parts.push('cycle running');
+        if (cycleRunning) parts.push('cycle running');
         parts.push(`cycle #${HOUND.fmt.int(cycle.cycle_id)}`);
         if (cycle.duration_sec != null) parts.push(`${cycle.duration_sec.toFixed(1)}s`);
         if (cycle.finished_iso) parts.push(HOUND.fmt.relativeTime(cycle.finished_iso));
@@ -7975,11 +8036,10 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     const nodeTypeFilter = document.getElementById('node-type-filter');
-    const platformFilter = document.getElementById('platform-filter');
-    const teamFilter = document.getElementById('team-filter');
     if (nodeTypeFilter) nodeTypeFilter.addEventListener('change', searchNodes);
-    if (platformFilter) platformFilter.addEventListener('change', searchNodes);
-    if (teamFilter) teamFilter.addEventListener('change', searchNodes);
+    // Team/platform selects are global scope controls: TeamPlatformScope
+    // already schedules the graph refresh (and loadGraph routes active
+    // searches through searchNodes), so no duplicate change handler here.
 
     // Esc also closes popovers (modals are handled by HOUND).
     document.addEventListener('keydown', (e) => {
@@ -8030,7 +8090,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     _wireEnricherUI();
     refreshEnricherStatus();
-    _enricherTimer = setInterval(refreshEnricherStatus, 30000);
+    setInterval(refreshEnricherStatus, 30000);
 
     _wireExtensionsUI();
     _wireSoftwareUniverseUI();

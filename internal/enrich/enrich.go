@@ -60,7 +60,7 @@ const (
                 WHERE s.category IS NULL
                   AND any(x IN coalesce(s.sources, []) WHERE x IN $eligible)
                   AND coalesce(s.kind, '') <> 'browser_extension'
-                  AND ($force OR s.last_categorization_attempt_iso IS NULL
+                  AND (s.last_categorization_attempt_iso IS NULL
                        OR s.last_categorization_attempt_iso < $cutoff_iso)
                 MATCH (s)-[:INSTALLED_ON]->(h:Host)
                 WITH s, COUNT(DISTINCT h) AS host_count
@@ -131,15 +131,16 @@ func nonNil(c []string) []string {
 // worker used to skip it and burned attempts, and the 7-day failure cooldown,
 // on hundreds of system packages Wikipedia will never know. cutoff selects
 // the cooldown window: the normal 7-day failure cooldown, or the short
-// forceRecheckWindow for a manual "Run now" pass (force also lets older
-// misses back into the pool). Never-attempted items lead.
-func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int, cutoff string, force bool) []item {
+// forceRecheckWindow for a manual "Run now" pass. exclude skips names already
+// attempted in the current forced pass (transient failures are not stamped,
+// so without it the same names would be retried inside one press).
+// Never-attempted items lead.
+func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int, cutoff string, exclude map[string]bool) []item {
 	rows, err := db.Query(ctx, cypherPickUncategorized, map[string]any{
 		"eligible": catalog.ShadowITSourceList(),
 		// Misses are stamped with an attempt time; without this cooldown the
 		// same rarest-N misses are re-picked forever.
 		"cutoff_iso": cutoff,
-		"force":      force,
 	})
 	if err != nil {
 		if graphdb.IsRetryable(err) {
@@ -156,7 +157,7 @@ func pickUncategorized(ctx context.Context, db *graphdb.DB, batchSize int, cutof
 			break
 		}
 		name, ok := r["name"].(string)
-		if !ok || name == "" || seen[name] {
+		if !ok || name == "" || seen[name] || exclude[name] {
 			continue
 		}
 		seen[name] = true
@@ -427,7 +428,7 @@ func runTick(ctx context.Context, db *graphdb.DB, status *sharedStatus, client *
 		status.tick("memgraph driver unavailable")
 		return
 	}
-	items := pickUncategorized(ctx, db, o.BatchSize, cutoffISO(), false)
+	items := pickUncategorized(ctx, db, o.BatchSize, cutoffISO(), nil)
 	if len(items) > 0 {
 		slog.Info(fmt.Sprintf("enricher: tick picked %d uncategorized items", len(items)))
 	}
@@ -461,11 +462,15 @@ func runForcedTick(ctx context.Context, db *graphdb.DB, status *sharedStatus, cl
 	defer status.update(func(st *statusFile) { st.ForcedActive = false })
 	deadline := time.Now().Add(3 * time.Minute)
 	processed := 0
+	attempted := map[string]bool{}
 	for processed < forceMaxItems && ctx.Err() == nil && time.Now().Before(deadline) {
 		items := pickUncategorized(ctx, db, min(o.BatchSize, forceMaxItems-processed),
-			app.PyISO(time.Now().Add(-forceRecheckWindow)), true)
+			app.PyISO(time.Now().Add(-forceRecheckWindow)), attempted)
 		if len(items) == 0 {
 			break
+		}
+		for _, it := range items {
+			attempted[it.name] = true
 		}
 		enriched, misses, returned := processItems(ctx, db, client, o, items)
 		processed += len(items)

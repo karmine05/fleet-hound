@@ -123,13 +123,6 @@ func CategoryParent(bucket string) string {
 	return ""
 }
 
-// CategoryTree is the ordered bucket list for API consumers.
-func CategoryTree() []CategoryBucket {
-	out := make([]CategoryBucket, len(categoryTree))
-	copy(out, categoryTree)
-	return out
-}
-
 // StripVersion removes version-ish tokens from a software name for family
 // stems ("Slack 4.41.120" -> "slack").
 func StripVersion(s string) string {

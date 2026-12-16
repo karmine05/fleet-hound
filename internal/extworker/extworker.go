@@ -1245,6 +1245,7 @@ func runCycle(ctx context.Context, d cycleDeps, st *sharedStatus, batchSize, par
 		st.update(func(s *sharedStatus) { s.queueRemaining = remaining })
 	}
 
+	tickISO := app.PyISO(time.Now())
 	summary := map[string]any{
 		"groups_seen":         len(groups),
 		"due":                 len(work),
@@ -1258,7 +1259,7 @@ func runCycle(ctx context.Context, d cycleDeps, st *sharedStatus, batchSize, par
 		"rate_limited_stores": breaker.list(),
 		"total_hosts":         total,
 		"blocklist_entries":   len(blocklist),
-		"tick_iso":            app.PyISO(time.Now()),
+		"tick_iso":            tickISO,
 	}
 	cov, err := d.coverage(ctx)
 	var covV any = cov
@@ -1271,6 +1272,7 @@ func runCycle(ctx context.Context, d cycleDeps, st *sharedStatus, batchSize, par
 		s.coverage = covV
 		s.itemsScoredTotal += scored
 		s.queueRemaining = remaining
+		s.lastTickISO = tickISO
 		s.lastCycle = summary
 		s.sources = map[string]any{"mozilla_blocklist": len(blocklist) > 0, "store_metadata": true}
 		s.threatFeeds = feedHealth
@@ -1346,10 +1348,20 @@ func Start(ctx context.Context, db *graphdb.DB, o Options) (*workerutil.Handle, 
 // ReadStatus replaces read_status(path).
 func ReadStatus(statusPath string) map[string]any {
 	data := readJSONMap(statusPath)
+	lastTick := data["last_tick_iso"]
+	if lastTick == nil {
+		// Older status files only carried the timestamp inside last_cycle;
+		// surface it so "last run" never reads as never after an upgrade.
+		if lc, ok := data["last_cycle"].(map[string]any); ok {
+			if v := lc["tick_iso"]; v != nil {
+				lastTick = v
+			}
+		}
+	}
 	return map[string]any{
 		"enabled":            truthy(data["enabled"]),
 		"running":            truthy(data["running"]),
-		"last_tick_iso":      data["last_tick_iso"],
+		"last_tick_iso":      lastTick,
 		"items_scored_total": pyInt(data["items_scored_total"], 0),
 		"last_error":         data["last_error"],
 		"last_cycle":         data["last_cycle"],

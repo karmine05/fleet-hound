@@ -22,7 +22,7 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	nodeType, nodeID := q.Get("type"), q.Get("id")
 	teamFilter := strings.TrimSpace(q.Get("team"))
-	if teamFilter == "" {
+	if teamFilter == "" || strings.EqualFold(teamFilter, "all") {
 		teamFilter = "all"
 	}
 	ignoreDefaults := strings.ToLower(httpx.Arg(r, "ignore_defaults", "false")) == "true"
@@ -95,6 +95,7 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 	if nodeType == "user" {
 		seed["builtin"] = catalog.IsBuiltinAccount(nodeID)
 		seed["superuser"] = catalog.IsSuperuserAccount(nodeID)
+		seed["display_name"] = nodeID
 		hostQuery = `
                 MATCH (u:User {username: $id})-[:USES]->(h:Host)
                 WHERE 1=1 ` + teamClause + ` ` + labelFrag + `
@@ -301,7 +302,13 @@ func (h *handlers) blastRadius(w http.ResponseWriter, r *http.Request) error {
 		},
 		"scope": map[string]any{
 			"team_filter": teamFilter,
-			"totals":      map[string]any{"hosts": totalHosts, "users": totalUsers, "teams": globalTeams},
+			"totals": map[string]any{
+				"hosts": totalHosts, "users": totalUsers, "teams": globalTeams,
+				// global_hosts is the denominator the backend scores Lateral
+				// Movement against (cross-team reach); keep it explicit so the
+				// UI metric bar doesn't normalize by the team-scoped count.
+				"global_hosts": globalHosts,
+			},
 		},
 	})
 	return nil

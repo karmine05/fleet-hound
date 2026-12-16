@@ -164,7 +164,9 @@ func (w *Whitelist) Save(entries []string) error {
 
 // Add replaces the locked read-modify-write in authorize_software: under an
 // exclusive flock on "<Path>.lock" it loads + normalizes, appends name when
-// absent and saves. Returns whether it was added.
+// absent and saves. Returns whether it was added. A failed save is returned
+// as an error so the caller never reports a whitelist entry that was not
+// persisted.
 func (w *Whitelist) Add(ctx context.Context, name string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(w.Path), 0o750); err != nil {
 		return false, fmt.Errorf("mkdir whitelist dir: %w", err)
@@ -188,9 +190,8 @@ func (w *Whitelist) Add(ctx context.Context, name string) (bool, error) {
 		}
 	}
 	if err := w.Save(append(list, name)); err != nil {
-		// python save_whitelist logged and swallowed; the route still
-		// reported success and audited. Surface it in the log only.
 		slog.Error("Error saving whitelist", "err", err)
+		return false, fmt.Errorf("save whitelist: %w", err)
 	}
 	return true, nil
 }

@@ -146,8 +146,6 @@ func deriveCategories(ctx context.Context, s *sess) error {
 	return err
 }
 
-type famPair struct{ name, display, family, conf, vendor string }
-
 func deriveFamiliesAndVendors(ctx context.Context, s *sess) error {
 	recs, err := s.rows(ctx,
 		"MATCH (s:Software) RETURN s.name AS name, "+

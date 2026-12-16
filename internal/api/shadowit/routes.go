@@ -950,10 +950,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 	// (swarm_days, default 7) because it answers a different question than
 	// the new_within_days table filter.
 	swarmDays := httpx.ArgInt(r, "swarm_days", 7)
-	if swarmDays <= 0 {
-		swarmDays = 0 // explicit off switch
-	}
-	if detectionTypeFilter == "all" || detectionTypeFilter == "new_swarm" {
+	if swarmDays > 0 && (detectionTypeFilter == "all" || detectionTypeFilter == "new_swarm") {
 		swarmCutoff := time.Now().UTC().AddDate(0, 0, -swarmDays).
 			Format("2006-01-02T15:04:05.000000+00:00")
 		swarmQuery := fmt.Sprintf(`
@@ -1186,7 +1183,7 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 				"category":       "Co-residence Risk",
 				"detection_type": "rare_next_to_bad",
 				"host_count":     rareHosts,
-				"affected_hosts": stringsOf(rec["hosts"]),
+				"affected_hosts": listOr(rec["hosts"]),
 				"affected_users": []string{},
 				"platforms":      stringsOf(rec["platforms"]),
 				"version":        "—",
@@ -1435,12 +1432,13 @@ func (h *handler) uncached(ctx context.Context, r *http.Request) (int, any, erro
 		case "low":
 			low++
 		}
-		if hs, ok := det["affected_hosts"].([]any); ok {
-			for _, x := range hs {
-				hostSet[pyStr(x)] = struct{}{}
-			}
+		// affected_hosts arrives as []any from Memgraph queries and as
+		// []string from Go-built rows; accept both rather than silently
+		// dropping one shape from the summary.
+		for _, x := range stringValues(det["affected_hosts"]) {
+			hostSet[x] = struct{}{}
 		}
-		for _, u := range det["affected_users"].([]string) {
+		for _, u := range stringValues(det["affected_users"]) {
 			userSet[u] = struct{}{}
 		}
 		cat := det["category"].(string)
@@ -1499,6 +1497,24 @@ func usersOrEmpty(u []string) []string {
 		return []string{}
 	}
 	return u
+}
+
+// stringValues normalizes a slice-shaped JSON field that may be []any,
+// []string or nil into a string slice for summary aggregation.
+func stringValues(v any) []string {
+	switch t := v.(type) {
+	case []string:
+		return t
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, x := range t {
+			if s := pyStr(x); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // aiFlowClass buckets an AI tool's data flow (scope §4: "cloud LLM vs local

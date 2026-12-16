@@ -314,8 +314,7 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	// Connected hosts of loaded software / users. python used
-	// str.replace(prefix, "") (every occurrence, not just the prefix); kept.
+	// Connected hosts of loaded software / users.
 	connected := func(match, inParam string, names []string) error {
 		q := &searchQuery{params: map[string]any{inParam: names}}
 		q.sb.WriteString(match)
@@ -334,7 +333,10 @@ func searchAll(d *app.Deps, w http.ResponseWriter, r *http.Request) error {
 	stripAll := func(ids []string, prefix string) []string {
 		out := make([]string, len(ids))
 		for i, id := range ids {
-			out[i] = strings.ReplaceAll(id, prefix, "")
+			// Trim only the leading prefix: a username or software name that
+			// itself contains "user_"/"software_" (e.g. user_admin) must not
+			// have the inner occurrence stripped.
+			out[i] = strings.TrimPrefix(id, prefix)
 		}
 		return out
 	}

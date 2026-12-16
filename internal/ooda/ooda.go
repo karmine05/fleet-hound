@@ -93,6 +93,7 @@ type sharedStatus struct {
 	mu           sync.Mutex
 	enabled      bool
 	running      bool
+	cycleRunning bool
 	nextCycleID  int
 	lastCycle    any
 	lastPhase    any
@@ -102,7 +103,8 @@ type sharedStatus struct {
 }
 
 // newSharedStatus loads prior counters. It deliberately does not flush: a
-// non-leader would trample the leader's running=true.
+// non-leader would trample the leader's running=true. A fresh leader is not
+// mid-cycle, so a stale cycle_running from a crashed process is never trusted.
 func newSharedStatus(path string, enabled, running bool) *sharedStatus {
 	prior := readJSONMap(path)
 	return &sharedStatus{
@@ -120,6 +122,7 @@ func (s *sharedStatus) flushLocked() {
 	payload := map[string]any{
 		"enabled":       s.enabled,
 		"running":       s.running,
+		"cycle_running": s.cycleRunning,
 		"next_cycle_id": s.nextCycleID,
 		"last_cycle":    s.lastCycle,
 		"last_phase":    s.lastPhase,
@@ -130,6 +133,19 @@ func (s *sharedStatus) flushLocked() {
 	if err := workerutil.AtomicWriteJSON(s.path, payload, ".ooda."); err != nil {
 		slog.Warn("ooda: status flush failed", "err", err)
 	}
+}
+
+// endCycle clears the in-cycle markers after an early return or panic; the
+// normal completion path already clears them in its final update.
+func (s *sharedStatus) endCycle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.cycleRunning && s.lastPhase == nil {
+		return
+	}
+	s.cycleRunning = false
+	s.lastPhase = nil
+	s.flushLocked()
 }
 
 // update applies fn under the lock and flushes (python update(**kwargs)).
@@ -719,6 +735,8 @@ func runCycle(ctx context.Context, db *graphdb.DB, st *sharedStatus, o Options, 
 	}()
 	cycleStarted := nowFn()
 	cycleID := st.next()
+	st.update(func(s *sharedStatus) { s.cycleRunning = true })
+	defer st.endCycle()
 
 	fullScan, reason := etl.ShouldForceFullScan(ls.cyclesSinceFullScan, ls.lastFullScanISO,
 		o.FullScanEvery, float64(o.IntervalSec), nowFn())
@@ -853,7 +871,7 @@ func runCycle(ctx context.Context, db *graphdb.DB, st *sharedStatus, o Options, 
 	if cycleError != nil {
 		lastErr = *cycleError
 	}
-	st.update(func(s *sharedStatus) { s.lastPhase = nil; s.lastError = lastErr })
+	st.update(func(s *sharedStatus) { s.cycleRunning = false; s.lastPhase = nil; s.lastError = lastErr })
 }
 
 func pyNone(s string) string {
@@ -894,6 +912,7 @@ func ReadStatus(statusPath string) map[string]any {
 	return map[string]any{
 		"enabled":       truthy(getOr(data, "enabled", false)),
 		"running":       truthy(getOr(data, "running", false)),
+		"cycle_running": truthy(getOr(data, "cycle_running", false)),
 		"next_cycle_id": pyInt(data["next_cycle_id"], 1),
 		"last_phase":    data["last_phase"],
 		"last_error":    data["last_error"],

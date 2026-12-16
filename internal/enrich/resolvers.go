@@ -270,8 +270,9 @@ type caskEntry struct {
 }
 
 var (
-	caskMu    sync.Mutex
-	caskIndex map[string]caskEntry
+	caskMu       sync.Mutex
+	caskIndex    map[string]caskEntry
+	caskLoadedAt time.Time
 )
 
 // caskIndexFor loads the full Homebrew Cask index (one ~20 MB cacheable
@@ -281,7 +282,7 @@ var (
 func caskIndexFor(ctx context.Context, client *http.Client) (map[string]caskEntry, error) {
 	caskMu.Lock()
 	defer caskMu.Unlock()
-	if caskIndex != nil {
+	if caskIndex != nil && time.Since(caskLoadedAt) < caskIndexTTL {
 		return caskIndex, nil
 	}
 	path := config.ConfigPath(caskIndexFile)
@@ -326,6 +327,7 @@ func caskIndexFor(ctx context.Context, client *http.Client) (map[string]caskEntr
 		}
 	}
 	caskIndex = idx
+	caskLoadedAt = time.Now()
 	return idx, nil
 }
 
