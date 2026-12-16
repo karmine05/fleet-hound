@@ -26,6 +26,17 @@ func SelfCheck() (err error) {
 		}
 	}
 
+	// A completed removal suppresses a pointless re-run while the graph still
+	// lists the extension, but a later reinstall (new edge first_seen) is allowed.
+	removedJob := Job{Status: StatusRemoved, UpdatedAt: "2026-12-16T16:00:00Z"}
+	must(removedJob.AlreadyRemoved("2026-11-10T19:00:00+00:00"), "stale removed job must suppress re-run")
+	must(removedJob.AlreadyRemoved(""), "removed job without edge timestamp must suppress")
+	must(!removedJob.AlreadyRemoved("2026-12-16T17:00:00+00:00"), "new install after removal must be eligible")
+	must(!(Job{Status: StatusFailed, UpdatedAt: removedJob.UpdatedAt}).AlreadyRemoved("2026-11-10T19:00:00+00:00"),
+		"failed job must stay retryable")
+	must((Job{Status: StatusNotFound, RequestedAt: removedJob.UpdatedAt}).AlreadyRemoved("2026-11-10T19:00:00+00:00"),
+		"not_found job must suppress re-run")
+
 	// Corrupted job history must fail writes instead of being overwritten.
 	jobsDir, err := os.MkdirTemp("", "remediate-selfcheck-*")
 	must(err == nil, "jobs temp dir: %v", err)

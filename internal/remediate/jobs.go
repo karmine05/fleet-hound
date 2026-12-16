@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/karmine05/fleet-hound/internal/workerutil"
 )
@@ -48,6 +50,41 @@ type Job struct {
 
 // Pending reports whether the job still waits for the host.
 func (j Job) Pending() bool { return j.Status == StatusQueued }
+
+// parseISOTime accepts the RFC3339 variants used by Fleet, app.PyISO and
+// graph edge timestamps.
+func parseISOTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.999999999"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// AlreadyRemoved reports whether this latest removal job says the extension
+// is already gone and the graph has not caught up yet. If the graph's
+// INSTALLED_ON edge was first observed after the job finished, the extension
+// was reinstalled later and another removal is legitimate.
+func (j Job) AlreadyRemoved(installFirstSeen string) bool {
+	if j.Status != StatusRemoved && j.Status != StatusNotFound {
+		return false
+	}
+	if seen, ok := parseISOTime(installFirstSeen); ok {
+		jobAt := j.UpdatedAt
+		if jobAt == "" {
+			jobAt = j.RequestedAt
+		}
+		if done, ok := parseISOTime(jobAt); ok && seen.After(done) {
+			return false
+		}
+	}
+	return true
+}
 
 // TailOutput keeps the last maxOutputRunes of script output.
 func TailOutput(s string) string {

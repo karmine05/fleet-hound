@@ -7260,6 +7260,9 @@ function _extJobCell(h) {
     if (job.status === 'removed' && job.block_state === 'written') label += ' · reinstall blocked';
     const notes = [];
     if (job.detail) notes.push(job.detail);
+    if (!h.eligible && h.reason && job.status !== 'queued' && h.reason !== job.detail) {
+        notes.push(h.reason);
+    }
     if (job.block_state === 'skipped_existing_policy') {
         notes.push(store === 'vscode'
             ? 'Block skipped: an editor policy on this host already sets AllowedExtensions. Add the extension there.'
@@ -7301,6 +7304,7 @@ function _extRemovalRender(focusInfo) {
         const dot = h.status === 'online' ? 'good' : (h.status === 'offline' ? 'warn' : '');
         const box = pre.ready
             ? `<td><input type="checkbox" data-ext-act="pick" data-host="${h.fleet_host_id}" aria-label="Select ${escapeHtml(h.hostname || '')}"
+                   title="${escapeHtml(h.eligible ? '' : (h.reason || ''))}"
                    ${sel.has(h.fleet_host_id) ? 'checked' : ''} ${h.eligible ? '' : 'disabled'}></td>` : '';
         return `<tr>
             ${box}
@@ -7346,13 +7350,19 @@ function _extRemovalRender(focusInfo) {
             : 'Writes a browser policy so the extension cannot be installed again. Linux and Windows only.';
         const blockUnsupported = isIDE && store !== 'vscode'
             ? '<span class="text-sm ext-remove-why">Reinstall blocking is not supported for this IDE.</span>' : '';
+        const allAlreadyGone = eligible.length === 0 && hosts.length > 0 &&
+            hosts.every(h => h.job && (h.job.status === 'removed' || h.job.status === 'not_found') && !h.eligible);
+        const removeLabel = n ? `Remove from ${n} ${plural}`
+            : (allAlreadyGone ? 'Already removed — awaiting sync' : 'Select hosts to remove');
+        const removeTitle = allAlreadyGone
+            ? 'Already removed on this host; waiting for Fleet software sync.' : '';
         bar = `<div class="ext-remove-bar">
             <label class="text-sm ext-remove-opt" ${canBlock ? '' : 'hidden'} title="${escapeHtml(blockHelp)}">
                 <input type="checkbox" data-ext-act="block" ${_extRemoval.block ? 'checked' : ''}> Also block reinstall</label>
             ${blockUnsupported}
             <span class="ext-remove-actions">
                 <button type="button" class="btn btn-ghost btn-sm" data-ext-act="script" ${n ? '' : 'disabled'}>${_extRemoval.scripts ? 'Hide script' : 'View script'}</button>
-                <button type="button" class="btn btn-danger btn-sm" data-ext-act="remove" ${n ? '' : 'disabled'}>${n ? `Remove from ${n} ${plural}` : 'Select hosts to remove'}</button>
+                <button type="button" class="btn btn-danger btn-sm" data-ext-act="remove" ${n ? '' : 'disabled'}${removeTitle ? ` title="${escapeHtml(removeTitle)}"` : ''}>${removeLabel}</button>
             </span>
         </div>`;
     }

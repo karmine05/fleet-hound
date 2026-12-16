@@ -82,6 +82,7 @@ type extHost struct {
 	TeamID      *int64
 	TeamName    string
 	Version     string
+	FirstSeen   string
 }
 
 // extension is the removal view of one extension key.
@@ -134,7 +135,8 @@ func (rt *routes) lookup(ctx context.Context, key string, ide bool) (*extension,
                    platform: h.platform,
                    team_id: h.team_id,
                    team_name: h.team_name,
-                   version: r.version
+                   version: r.version,
+                   first_seen: r.first_seen
                }) AS hosts
     `, params)
 	if err != nil {
@@ -176,6 +178,7 @@ func (rt *routes) lookup(ctx context.Context, key string, ide bool) (*extension,
 				Platform:    graphdb.AsString(m["platform"]),
 				TeamName:    graphdb.AsString(m["team_name"]),
 				Version:     graphdb.AsString(m["version"]),
+				FirstSeen:   graphdb.AsString(m["first_seen"]),
 			}
 			if m["team_id"] != nil {
 				if tid, ok := graphdb.AsInt64(m["team_id"]); ok {
@@ -345,6 +348,12 @@ func (rt *routes) preflightFamily(w http.ResponseWriter, r *http.Request, ide bo
 			reason = "Scripts are turned off on this host (fleetd needs --enable-scripts)."
 		case hasJob && job.Pending():
 			reason = "A removal is already queued for this host."
+		case hasJob && job.AlreadyRemoved(h.FirstSeen):
+			if job.Status == remediate.StatusNotFound {
+				reason = "Already absent on this host; waiting for Fleet software sync."
+			} else {
+				reason = "Already removed on this host; waiting for Fleet software sync."
+			}
 		}
 		row["eligible"] = reason == ""
 		row["reason"] = reason
@@ -589,8 +598,9 @@ func (rt *routes) uninstallFamily(w http.ResponseWriter, r *http.Request, ide bo
 	for _, h := range ext.Hosts {
 		installed[h.FleetHostID] = h
 	}
+	latest := remediate.Latest(rt.d.UninstallJobs.ForKey(key))
 	pending := map[int64]bool{}
-	for id, j := range remediate.Latest(rt.d.UninstallJobs.ForKey(key)) {
+	for id, j := range latest {
 		pending[id] = j.Pending()
 	}
 
@@ -613,6 +623,7 @@ func (rt *routes) uninstallFamily(w http.ResponseWriter, r *http.Request, ide bo
 		}
 		osName, osOK := remediate.OSFor(h.Platform)
 		job.OS = osName
+		latestJob, hasLatest := latest[id]
 		switch {
 		case !osOK:
 			job.Detail = "Fleet cannot run scripts on this platform."
@@ -620,6 +631,13 @@ func (rt *routes) uninstallFamily(w http.ResponseWriter, r *http.Request, ide bo
 			job.Detail = rt.osBlocked(osName)
 		case pending[id]:
 			job.Detail = "A removal is already queued for this host."
+			duplicate[i] = true
+		case hasLatest && latestJob.AlreadyRemoved(h.FirstSeen):
+			if latestJob.Status == remediate.StatusNotFound {
+				job.Detail = "Already absent on this host; waiting for Fleet software sync."
+			} else {
+				job.Detail = "Already removed on this host; waiting for Fleet software sync."
+			}
 			duplicate[i] = true
 		default:
 			job.Block = block && remediate.CanBlock(osName, ext.Store)
