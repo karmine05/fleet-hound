@@ -236,18 +236,19 @@ var (
 	cwsPublisherIDRe = regexp.MustCompile(`^u[0-9a-f]{32}$`)
 	appleTeamIDRe    = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 	chromeExtIDRe    = regexp.MustCompile(`^[a-p]{32}$`)
+	vscodeDomainRe   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
 )
 
 type publisherSets struct {
-	names, chromeIDs, edgeExtIDs, appleTeamIDs map[string]struct{}
-	amoIDs                                     map[int64]struct{}
+	names, chromeIDs, edgeExtIDs, appleTeamIDs, vscodeDomains map[string]struct{}
+	amoIDs                                                    map[int64]struct{}
 }
 
 func emptyPublisherSets() publisherSets {
 	return publisherSets{
 		names: map[string]struct{}{}, chromeIDs: map[string]struct{}{},
 		edgeExtIDs: map[string]struct{}{}, appleTeamIDs: map[string]struct{}{},
-		amoIDs: map[int64]struct{}{},
+		vscodeDomains: map[string]struct{}{}, amoIDs: map[int64]struct{}{},
 	}
 }
 
@@ -273,7 +274,7 @@ func parseKnownPublishers(doc any) (publisherSets, error) {
 	}
 	for idx, raw := range entries {
 		entry, _ := toMap(raw)
-		ids, authors, edgeExts, teams, err := validatePublisher(entry)
+		ids, authors, edgeExts, teams, domains, err := validatePublisher(entry)
 		if err != nil {
 			var label any = raw
 			if entry != nil {
@@ -302,6 +303,9 @@ func parseKnownPublishers(doc any) (publisherSets, error) {
 		for _, s := range teams {
 			out.appleTeamIDs[s] = struct{}{}
 		}
+		for _, s := range domains {
+			out.vscodeDomains[s] = struct{}{}
+		}
 	}
 	return out, nil
 }
@@ -328,26 +332,26 @@ func idList(entry map[string]any, key string, ok func(any) bool) ([]any, error) 
 	return list, nil
 }
 
-func validatePublisher(entry map[string]any) (ids []string, authors []int64, edgeExts, teams []string, err error) {
+func validatePublisher(entry map[string]any) (ids []string, authors []int64, edgeExts, teams, domains []string, err error) {
 	if entry == nil || cleanStr(entry["name"]) == "" {
-		return nil, nil, nil, nil, errors.New("missing name")
+		return nil, nil, nil, nil, nil, errors.New("missing name")
 	}
 	if _, ok := pyFromISO(strings.ReplaceAll(cleanStr(entry["added_at"]), "Z", "+00:00")); !ok {
-		return nil, nil, nil, nil, fmt.Errorf("Invalid isoformat string: %q", cleanStr(entry["added_at"]))
+		return nil, nil, nil, nil, nil, fmt.Errorf("Invalid isoformat string: %q", cleanStr(entry["added_at"]))
 	}
 	strMatch := func(rx *regexp.Regexp) func(any) bool {
 		return func(v any) bool { s, ok := v.(string); return ok && rx.MatchString(s) }
 	}
 	l, err := idList(entry, "chrome_publisher_ids", strMatch(cwsPublisherIDRe))
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	for _, v := range l {
 		ids = append(ids, v.(string))
 	}
 	l, err = idList(entry, "amo_author_ids", func(v any) bool { i, ok := intOf(v); return ok && i > 0 })
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	for _, v := range l {
 		i, _ := intOf(v)
@@ -355,19 +359,29 @@ func validatePublisher(entry map[string]any) (ids []string, authors []int64, edg
 	}
 	l, err = idList(entry, "edge_extension_ids", strMatch(chromeExtIDRe))
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	for _, v := range l {
 		edgeExts = append(edgeExts, v.(string))
 	}
 	l, err = idList(entry, "apple_team_ids", strMatch(appleTeamIDRe))
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	for _, v := range l {
 		teams = append(teams, v.(string))
 	}
-	return ids, authors, edgeExts, teams, nil
+	l, err = idList(entry, "vscode_domains", func(v any) bool {
+		s, ok := v.(string)
+		return ok && vscodeDomainRe.MatchString(strings.ToLower(s))
+	})
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	for _, v := range l {
+		domains = append(domains, strings.ToLower(v.(string)))
+	}
+	return ids, authors, edgeExts, teams, domains, nil
 }
 
 // knownPublishers is known_publishers(): reloaded when the file changes. A
@@ -397,9 +411,9 @@ func knownPublishers() publisherSets {
 		slog.Warn(fmt.Sprintf("known_publishers: cannot load %s (%v); no publisher is trusted", path, err))
 	} else {
 		slog.Info(fmt.Sprintf("known_publishers: loaded %d names, %d Chrome publisher IDs, "+
-			"%d AMO author IDs, %d Edge extension IDs, %d Apple team IDs from %s",
+			"%d AMO author IDs, %d Edge extension IDs, %d Apple team IDs, %d VS Code publisher domains from %s",
 			len(sets.names), len(sets.chromeIDs), len(sets.amoIDs), len(sets.edgeExtIDs),
-			len(sets.appleTeamIDs), path))
+			len(sets.appleTeamIDs), len(sets.vscodeDomains), path))
 	}
 	pubCache.key, pubCache.sets = key, sets
 	return sets
@@ -466,6 +480,14 @@ func appleTeamIsReputable(teamID string) bool {
 func edgeExtensionIsReputable(extensionID, storeStatus any) bool {
 	id, _ := extensionID.(string)
 	return storeStatus == "public" && id != "" && has(knownPublishers().edgeExtIDs, id)
+}
+
+// vscodeDomainIsReputable: VS Code Marketplace trust is by the verified
+// publisher domain (isDomainVerified), matched against vscode_domains in
+// known_publishers.json. Display names and unverified domains never qualify.
+func vscodeDomainIsReputable(domain any) bool {
+	d := vscodePublisherDomain(domain)
+	return d != "" && has(knownPublishers().vscodeDomains, d)
 }
 
 // ---------------------------------------------------------------------------

@@ -22,6 +22,12 @@ var posixScript string
 //go:embed scripts/uninstall_extension.ps1
 var windowsScript string
 
+//go:embed scripts/uninstall_ide_extension.sh
+var idePosixScript string
+
+//go:embed scripts/uninstall_ide_extension.ps1
+var ideWindowsScript string
+
 // Host operating systems a script exists for.
 const (
 	OSMac     = "macos"
@@ -60,9 +66,22 @@ var chromiumStores = map[string]bool{
 // The ID is written into a single-quoted script literal and used as a path
 // leaf, so both patterns exclude quotes, slashes and whitespace.
 var (
-	chromiumIDRe = regexp.MustCompile(`^[a-p]{32}$`)
-	firefoxIDRe  = regexp.MustCompile(`^(\{[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}|[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9._-]{1,64})$`)
+	chromiumIDRe  = regexp.MustCompile(`^[a-p]{32}$`)
+	firefoxIDRe   = regexp.MustCompile(`^(\{[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}|[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9._-]{1,64})$`)
+	vscodeIDRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}\.[a-z0-9][a-z0-9._-]{0,127}$`)
+	jetbrainsIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	atomIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 )
+
+// IsIDEStore reports whether store belongs to the IDE extension family
+// (VS Code-compatible editors, JetBrains plugins, Atom packages).
+func IsIDEStore(store string) bool {
+	switch strings.ToLower(store) {
+	case "vscode", "jetbrains", "atom":
+		return true
+	}
+	return false
+}
 
 // Check reports why an extension cannot be removed by script, or nil.
 func Check(store, extID string) error {
@@ -78,6 +97,18 @@ func Check(store, extID string) error {
 		if !chromiumIDRe.MatchString(extID) {
 			return fmt.Errorf("no usable extension ID is recorded for this extension")
 		}
+	case store == "vscode":
+		if !vscodeIDRe.MatchString(extID) {
+			return fmt.Errorf("no usable VS Code extension ID (publisher.name) is recorded for this extension")
+		}
+	case store == "jetbrains":
+		if !jetbrainsIDRe.MatchString(extID) {
+			return fmt.Errorf("no usable JetBrains plugin folder or jar name is recorded for this extension")
+		}
+	case store == "atom":
+		if !atomIDRe.MatchString(extID) {
+			return fmt.Errorf("no usable Atom package name is recorded for this extension")
+		}
 	default:
 		return fmt.Errorf("removal is not supported for store %q", store)
 	}
@@ -86,9 +117,11 @@ func Check(store, extID string) error {
 
 // blockStores lists, per OS, the stores whose reinstall the script can block
 // with a machine policy. macOS needs a configuration profile, so it has none.
+// VS Code-family editors support a machine AllowedExtensions policy on Linux
+// and Windows; JetBrains and Atom have no supported machine block policy.
 var blockStores = map[string]map[string]bool{
-	OSLinux:   {"chrome": true, "edge": true, "brave": true, "chromium": true, "firefox": true},
-	OSWindows: {"chrome": true, "edge": true, "brave": true, "chromium": true},
+	OSLinux:   {"chrome": true, "edge": true, "brave": true, "chromium": true, "firefox": true, "vscode": true},
+	OSWindows: {"chrome": true, "edge": true, "brave": true, "chromium": true, "vscode": true},
 }
 
 // CanBlock reports whether the script can also block reinstall.
@@ -107,8 +140,14 @@ func BuildScript(osName, store, extID string, block bool) (string, error) {
 	switch osName {
 	case OSMac, OSLinux:
 		tmpl = posixScript
+		if IsIDEStore(store) {
+			tmpl = idePosixScript
+		}
 	case OSWindows:
 		tmpl = windowsScript
+		if IsIDEStore(store) {
+			tmpl = ideWindowsScript
+		}
 	default:
 		return "", fmt.Errorf("no removal script for OS %q", osName)
 	}

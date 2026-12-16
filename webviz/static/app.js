@@ -2037,6 +2037,14 @@ const VIEWS = {
             }
         },
     },
+    'ide-extensions': {
+        onEnter() {
+            if (!window._ideExtensionsLoaded) {
+                window._ideExtensionsLoaded = true;
+                loadIDEExtensions();
+            }
+        },
+    },
     changes: {
         onEnter() {
             // Wiring happens once; the data load may retry. A failed or
@@ -6544,37 +6552,92 @@ function _extBadge(band) {
     return `<span class="badge badge-${safe}">${escapeHtml((band || 'unassessed').toUpperCase())}</span>`;
 }
 
-async function loadExtensions() {
-    const searchEl = document.getElementById('ext-search-input');
+// ---- extension family configuration ----
+// Browser Extensions and IDE Extensions share one controller. Each family
+// owns its list view DOM ids and API base; the detail modal and per-host
+// removal state are shared because only one modal can be open at a time.
+const EXT_VIEWS = {
+    browser: {
+        family: 'browser',
+        api: '/api/extensions',
+        requestKey: 'extensions',
+        title: 'Extensions',
+        emptyTable: 'No browser extensions match the filters',
+        emptyMatrix: 'No extensions match the current filters',
+        ids: {
+            search: 'ext-search-input', risk: 'ext-risk-filter', store: 'ext-store-filter',
+            builtin: 'ext-include-builtin', refresh: 'ext-refresh-btn', worker: 'ext-worker-line',
+            total: 'ext-total', hosts: 'ext-hosts', critical: 'ext-critical', high: 'ext-high',
+            medium: 'ext-medium', low: 'ext-low', matrix: 'ext-matrix', matrixHint: 'ext-matrix-hint',
+            tbody: 'extensions-tbody',
+        },
+    },
+    ide: {
+        family: 'ide',
+        api: '/api/ide-extensions',
+        requestKey: 'ide-extensions',
+        title: 'IDE Extensions',
+        emptyTable: 'No IDE extensions match the filters',
+        emptyMatrix: 'No IDE extensions match the current filters',
+        ids: {
+            search: 'ide-ext-search-input', risk: 'ide-ext-risk-filter', store: 'ide-ext-store-filter',
+            builtin: null, refresh: 'ide-ext-refresh-btn', worker: 'ide-ext-worker-line',
+            total: 'ide-ext-total', hosts: 'ide-ext-hosts', critical: 'ide-ext-critical',
+            high: 'ide-ext-high', medium: 'ide-ext-medium', low: 'ide-ext-low',
+            matrix: 'ide-ext-matrix', matrixHint: 'ide-ext-matrix-hint',
+            tbody: 'ide-extensions-tbody',
+        },
+    },
+};
+
+function _extCfg(family) { return EXT_VIEWS[family] || EXT_VIEWS.browser; }
+
+function _extBadge(band) {
+    const safe = ['critical', 'high', 'medium', 'low'].includes(band) ? band : 'unassessed';
+    return `<span class="badge badge-${safe}">${escapeHtml((band || 'unassessed').toUpperCase())}</span>`;
+}
+
+function loadExtensions() { return _loadExtensionFamily('browser'); }
+function loadIDEExtensions() { return _loadExtensionFamily('ide'); }
+
+async function _loadExtensionFamily(family) {
+    const cfg = _extCfg(family);
+    const ids = cfg.ids;
+    const riskEl = document.getElementById(ids.risk);
+    const storeEl = document.getElementById(ids.store);
+    const searchEl = ids.search ? document.getElementById(ids.search) : null;
+    const builtinEl = ids.builtin ? document.getElementById(ids.builtin) : null;
     const params = new URLSearchParams({
-        risk: document.getElementById('ext-risk-filter').value,
-        store: document.getElementById('ext-store-filter').value,
+        risk: riskEl ? riskEl.value : 'all',
+        store: storeEl ? storeEl.value : 'all',
         search: searchEl ? searchEl.value.trim() : '',
-        include_builtin: document.getElementById('ext-include-builtin').checked ? '1' : '0',
+        include_builtin: builtinEl && builtinEl.checked ? '1' : '0',
     });
 
     try {
-        const isLatest = beginRequest('extensions');
-        const resp = await fetch(`/api/extensions?${params}`);
+        const isLatest = beginRequest(cfg.requestKey);
+        const resp = await fetch(`${cfg.api}?${params}`);
         const data = await resp.json();
         if (!isLatest()) return;
         if (!resp.ok) throw new Error(data.error || 'query failed');
 
         const summary = data.summary || {};
-        HOUND.countUp(document.getElementById('ext-critical'), Number(summary.critical ?? 0));
-        HOUND.countUp(document.getElementById('ext-high'), Number(summary.high ?? 0));
-        HOUND.countUp(document.getElementById('ext-medium'), Number(summary.medium ?? 0));
-        HOUND.countUp(document.getElementById('ext-low'), Number(summary.low ?? 0));
-        HOUND.countUp(document.getElementById('ext-total'), Number(summary.total ?? 0));
-        HOUND.countUp(document.getElementById('ext-hosts'), Number(summary.affected_hosts ?? 0));
+        HOUND.countUp(document.getElementById(ids.critical), Number(summary.critical ?? 0));
+        HOUND.countUp(document.getElementById(ids.high), Number(summary.high ?? 0));
+        HOUND.countUp(document.getElementById(ids.medium), Number(summary.medium ?? 0));
+        HOUND.countUp(document.getElementById(ids.low), Number(summary.low ?? 0));
+        HOUND.countUp(document.getElementById(ids.total), Number(summary.total ?? 0));
+        HOUND.countUp(document.getElementById(ids.hosts), Number(summary.affected_hosts ?? 0));
 
-        _renderExtensionWorkerLine(data.worker);
-        _renderExtensionsTable(data.extensions || []);
-        _renderExtensionMatrix(data.extensions || []);
+        _renderExtensionWorkerLine(data.worker, ids.worker);
+        _renderExtensionsTable(data.extensions || [], cfg);
+        _renderExtensionMatrix(data.extensions || [], cfg);
     } catch (error) {
-        console.error('Error loading extensions:', error);
-        const tbody = document.getElementById('extensions-tbody');
-        tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><div class="empty-state-icon">&#9888;</div><div>${escapeHtml(error.message || 'Failed to load extensions')}</div></div></td></tr>`;
+        console.error(`Error loading ${cfg.title}:`, error);
+        const tbody = document.getElementById(ids.tbody);
+        if (tbody) {
+            tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><div class="empty-state-icon">&#9888;</div><div>${escapeHtml(error.message || 'Failed to load extensions')}</div></div></td></tr>`;
+        }
     }
 }
 
@@ -6597,13 +6660,13 @@ const EXT_PREVALENCE = [
     { key: 'many', label: '10+ hosts', match: (n) => n >= 10 },
 ];
 
-function _renderExtensionMatrix(extensions) {
-    const host = document.getElementById('ext-matrix');
+function _renderExtensionMatrix(extensions, cfg) {
+    const host = document.getElementById(cfg.ids.matrix);
     if (!host) return;
     host.innerHTML = '';
 
     if (!extensions.length) {
-        host.innerHTML = '<div class="ext-matrix-label" style="padding:8px 0;">No extensions match the current filters</div>';
+        host.innerHTML = `<div class="ext-matrix-label" style="padding:8px 0;">${escapeHtml(cfg.emptyMatrix)}</div>`;
         return;
     }
 
@@ -6618,7 +6681,7 @@ function _renderExtensionMatrix(extensions) {
         counts.set(key, (counts.get(key) || 0) + 1);
     });
 
-    const hintEl = document.getElementById('ext-matrix-hint');
+    const hintEl = document.getElementById(cfg.ids.matrixHint);
     if (hintEl) {
         hintEl.textContent = unknownHosts
             ? `How widely each risk band has spread · ${HOUND.fmt.int(unknownHosts)} with no host count omitted`
@@ -6680,9 +6743,8 @@ function _renderExtensionMatrix(extensions) {
     });
 }
 
-
-function _renderExtensionWorkerLine(worker) {
-    const line = document.getElementById('ext-worker-line');
+function _renderExtensionWorkerLine(worker, lineId) {
+    const line = document.getElementById(lineId || 'ext-worker-line');
     if (!line) return;
     if (!worker) { line.textContent = 'Worker: unavailable'; return; }
     const state = worker.enabled ? (worker.running ? 'running' : 'idle') : 'disabled';
@@ -6695,30 +6757,33 @@ function _renderExtensionWorkerLine(worker) {
         `${f.name} ${Number(f.entries || 0).toLocaleString()} IDs${f.error ? ` (${f.error})` : ''}`).join(', ');
     // Fill rates per store: a store whose numbers drop is a broken adapter.
     const cov = (worker.coverage || []).filter(c => c.total).map(c =>
-        `${c.store} ${c.with_users}/${c.total} installs, ${c.manifest_parsed}/${c.total} manifests` +
+        `${c.store} ${c.listed || 0}/${c.total} listed, ${c.with_users || 0}/${c.total} installs, ` +
+        `${c.with_rating || 0}/${c.total} ratings` +
+        (c.manifest_parsed ? `, ${c.manifest_parsed}/${c.total} manifests` : '') +
         (c.uninspected ? `, ${c.uninspected} uninspected` : '') + (c.feed_hits ? `, ${c.feed_hits} feed hits` : ''));
     line.textContent = `Worker: ${state} · last run ${tick}${err}` +
         (feeds ? ` · feeds: ${feeds}` : ' · feeds: none configured');
     line.title = cov.length ? `Enrichment coverage\n${cov.join('\n')}` : '';
 }
 
-function _renderExtensionsTable(extensions) {
-    const tbody = document.getElementById('extensions-tbody');
+function _renderExtensionsTable(extensions, cfg) {
+    const tbody = document.getElementById(cfg.ids.tbody);
+    if (!tbody) return;
     if (!extensions.length) {
-        tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><div class="empty-state-icon">&#10003;</div><div>No browser extensions match the filters</div></div></td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><div class="empty-state-icon">&#10003;</div><div>${escapeHtml(cfg.emptyTable)}</div></div></td></tr>`;
         return;
     }
     tbody.innerHTML = '';
     extensions.forEach(ext => {
         const row = document.createElement('tr');
-        row.onclick = () => showExtensionDetail(ext.extension_key);
+        row.onclick = () => showExtensionDetail(ext.extension_key, cfg.family);
         // Keyboard parity with the click: rows open details on Enter/Space.
         row.tabIndex = 0;
         row.setAttribute('aria-label', `Open details for ${ext.display_name || ext.name || ext.extension_key}`);
         row.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
                 e.preventDefault();
-                showExtensionDetail(ext.extension_key);
+                showExtensionDetail(ext.extension_key, cfg.family);
             }
         });
         // Risk drivers first; trust signals (negative weights) fill the rest.
@@ -6729,10 +6794,13 @@ function _renderExtensionsTable(extensions) {
         ).join(' ');
         const installs = ext.install_users == null ? '—' : Number(ext.install_users).toLocaleString();
         const publisher = ext.publisher || ext.vendor || '—';
+        const storeCell = cfg.family === 'ide'
+            ? `${escapeHtml(ext.store || '—')}${ext.extension_for ? `<div class="text-sm" style="color: var(--text-tertiary);">${escapeHtml(ext.extension_for)}</div>` : ''}`
+            : escapeHtml(ext.store || '—');
         row.innerHTML = `
             <td><strong>${escapeHtml(ext.display_name || ext.name || ext.extension_key)}</strong>
                 <div class="text-sm" style="color: var(--text-tertiary);">${escapeHtml(truncateText(ext.extension_id || '', 34))}</div></td>
-            <td class="text-sm">${escapeHtml(ext.store || '—')}</td>
+            <td class="text-sm">${storeCell}</td>
             <td>${_extBadge(ext.risk_band)}${ext.risk_score != null ? ` <span class="text-sm text-secondary">${ext.risk_score}</span>` : ''}</td>
             <td class="text-sm">${installs}</td>
             <td>${ext.host_count || 0}</td>
@@ -6743,15 +6811,17 @@ function _renderExtensionsTable(extensions) {
     });
 }
 
-async function showExtensionDetail(key) {
+async function showExtensionDetail(key, family) {
     if (!key) return;
+    const cfg = _extCfg(family);
     const modal = document.getElementById('extension-details-modal');
     const body = document.getElementById('extension-details-body');
     try {
-        const resp = await fetch(`/api/extensions/detail?key=${encodeURIComponent(key)}`);
+        const resp = await fetch(`${cfg.api}/detail?key=${encodeURIComponent(key)}`);
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || 'not found');
         const ext = data.extension || {};
+        const isIDE = cfg.family === 'ide' || ext.kind === 'ide_extension' || ['vscode', 'jetbrains', 'atom'].includes(String(ext.store || ''));
         document.getElementById('ext-modal-title').textContent = ext.display_name || ext.name || key;
 
         const signals = (ext.risk_signals || []).map(s => {
@@ -6775,6 +6845,24 @@ async function showExtensionDetail(key) {
                 <td class="text-sm" style="color: var(--text-tertiary);">${escapeHtml(truncateText(h.installed_path || h.source || '', 60))}</td>
             </tr>`).join('');
 
+        const identityMeta = isIDE
+            ? `store <strong>${escapeHtml(ext.store || '—')}</strong> (${escapeHtml(ext.store_status || 'unknown')}) ·
+               edition <strong>${escapeHtml(ext.extension_for || '—')}</strong> ·
+               latest ${escapeHtml(ext.latest_version || '—')}`
+            : `store <strong>${escapeHtml(ext.store || '—')}</strong> (${escapeHtml(ext.store_status || 'unknown')}) ·
+               latest ${escapeHtml(ext.latest_version || '—')} · MV${ext.manifest_version ?? '—'}`;
+
+        const capsHtml = isIDE
+            ? ([
+                ext.executes_code === true ? '<span class="extension-signal warn">executes code</span>' : '',
+                ext.executes_code === false ? '<span class="extension-signal">declares no code execution</span>' : '',
+                ext.extension_kind ? `<span class="extension-signal">${escapeHtml(ext.extension_kind)}</span>` : '',
+                ...(ext.ide_categories || []).map(c => `<span class="extension-signal">${escapeHtml(c)}</span>`),
+                ...(ext.ide_tags || []).filter(t => !(ext.ide_categories || []).includes(t)).map(t => `<span class="extension-signal">${escapeHtml(t)}</span>`),
+            ].filter(Boolean).join(' ') || '<span class="text-secondary text-sm">no marketplace categories recorded</span>')
+            : ((ext.permissions || []).map(p => `<span class="extension-signal">${escapeHtml(p)}</span>`).join(' ') || '<span class="text-secondary text-sm">no permissions recorded</span>') +
+              ' ' + (ext.host_permissions || []).map(p => `<span class="extension-signal warn">${escapeHtml(p)}</span>`).join(' ');
+
         body.innerHTML = `
             <div class="detail-row">
                 <div class="detail-label">Risk</div>
@@ -6787,8 +6875,7 @@ async function showExtensionDetail(key) {
                 <div class="detail-label">Identity</div>
                 <div class="detail-value text-sm">
                     key <code>${escapeHtml(ext.extension_key || key)}</code><br>
-                    store <strong>${escapeHtml(ext.store || '—')}</strong> (${escapeHtml(ext.store_status || 'unknown')}) ·
-                    latest ${escapeHtml(ext.latest_version || '—')} · MV${ext.manifest_version ?? '—'}<br>
+                    ${identityMeta}<br>
                     publisher <strong>${escapeHtml(ext.publisher || ext.vendor || '—')}</strong>${ext.publisher_reputable ? ' <span class="extension-signal good">known vendor</span>' : ''}
                     ${ext.install_users != null ? ` · ${Number(ext.install_users).toLocaleString()} installs` : ' · install count unavailable'}
                 </div>
@@ -6801,10 +6888,7 @@ async function showExtensionDetail(key) {
             </div>
             <div class="detail-row">
                 <div class="detail-label">Capabilities</div>
-                <div class="detail-value">
-                    ${(ext.permissions || []).map(p => `<span class="extension-signal">${escapeHtml(p)}</span>`).join(' ') || '<span class="text-secondary text-sm">no permissions recorded</span>'}
-                    ${(ext.host_permissions || []).map(p => `<span class="extension-signal warn">${escapeHtml(p)}</span>`).join(' ')}
-                </div>
+                <div class="detail-value">${capsHtml}</div>
             </div>
             <div class="detail-row">
                 <div class="detail-label">Vulnerabilities</div>
@@ -6835,7 +6919,7 @@ async function showExtensionDetail(key) {
             };
         }
         // The plain host table above stays if the removal preflight fails.
-        _extRemovalLoad(ext.extension_key || key, data.hosts || []);
+        _extRemovalLoad(ext.extension_key || key, data.hosts || [], cfg.family);
     } catch (error) {
         showStatus(`Extension detail failed: ${error.message}`, true);
     }
@@ -6852,6 +6936,7 @@ function _extReputationRow(ext) {
         ext.trader === false ? '<span class="extension-signal">non-trader</span>' : '',
     ].filter(Boolean).join(' ');
     const parts = [
+        ext.publisher_domain ? `publisher domain <code>${escapeHtml(ext.publisher_domain)}</code>` : '',
         ext.rating != null ? `rated <strong>${Number(ext.rating).toFixed(1)}</strong>/5${ext.rating_count != null ? ` (${Number(ext.rating_count).toLocaleString()} ratings)` : ''}` : '',
         ext.store_updated_at ? `updated ${escapeHtml(String(ext.store_updated_at).slice(0, 10))}` : '',
         ext.developer_email ? `email <a href="mailto:${escapeHtml(ext.developer_email)}">${escapeHtml(ext.developer_email)}</a>` : '',
@@ -6872,10 +6957,11 @@ function closeExtensionDetails(event) {
 }
 
 // ---- extension removal (Fleet script per host) ----
-// One state object for the open detail modal. `pre` is the last
-// /api/extensions/uninstall/preflight reply; everything renders from it.
+// One state object for the open detail modal. `pre` is the last uninstall
+// preflight reply; everything renders from it.
 const _extRemoval = {
-    key: null, pre: null, paths: {}, selected: new Set(), block: true,
+    key: null, family: 'browser', endpoint: '/api/extensions',
+    pre: null, paths: {}, selected: new Set(), block: true,
     confirming: false, busy: false, timer: null, openOutput: new Set(), scripts: null,
 };
 
@@ -6891,10 +6977,12 @@ function _extRemovalStop() {
     _extRemoval.key = null;
 }
 
-async function _extRemovalLoad(key, detailHosts) {
+async function _extRemovalLoad(key, detailHosts, family) {
+    const cfg = _extCfg(family);
     _extRemovalStop();
     Object.assign(_extRemoval, {
-        key, pre: null, paths: {}, selected: new Set(), block: true,
+        key, family: cfg.family, endpoint: cfg.api,
+        pre: null, paths: {}, selected: new Set(), block: true,
         confirming: false, busy: false, openOutput: new Set(), scripts: null,
     });
     (detailHosts || []).forEach(h => { _extRemoval.paths[h.hostname] = h.installed_path || h.source || ''; });
@@ -6907,7 +6995,7 @@ async function _extRemovalRefresh(preselect) {
     const key = _extRemoval.key;
     if (!key) return;
     try {
-        const resp = await fetch(`/api/extensions/uninstall/preflight?key=${encodeURIComponent(key)}`);
+        const resp = await fetch(`${_extRemoval.endpoint}/uninstall/preflight?key=${encodeURIComponent(key)}`);
         const data = await resp.json();
         if (_extRemoval.key !== key) return;
         if (!resp.ok) throw new Error(data.error || 'preflight failed');
@@ -6938,7 +7026,7 @@ function _extRemovalPollIfPending() {
         const modal = document.getElementById('extension-details-modal');
         if (!key || !modal.classList.contains('visible')) { _extRemovalStop(); return; }
         try {
-            const resp = await fetch(`/api/extensions/uninstall/jobs?key=${encodeURIComponent(key)}`);
+            const resp = await fetch(`${_extRemoval.endpoint}/uninstall/jobs?key=${encodeURIComponent(key)}`);
             const data = await resp.json();
             if (!resp.ok || _extRemoval.key !== key) return;
             const byHost = new Map((data.jobs || []).map(j => [j.fleet_host_id, j]));
@@ -6964,6 +7052,8 @@ function _extJobCell(h) {
         return h.eligible ? '<span class="text-sm" style="color: var(--text-tertiary);">—</span>'
             : `<span class="text-sm ext-remove-why">${escapeHtml(h.reason || 'Not available')}</span>`;
     }
+    const preExt = (_extRemoval.pre || {}).extension || {};
+    const store = String(preExt.store || '');
     const cls = _EXT_JOB_CLASS[job.status] || '';
     let label = _EXT_JOB_LABEL[job.status] || job.status;
     if (job.status === 'queued' && h.status === 'offline') label += ' · host offline';
@@ -6971,9 +7061,17 @@ function _extJobCell(h) {
     const notes = [];
     if (job.detail) notes.push(job.detail);
     if (job.block_state === 'skipped_existing_policy') {
-        notes.push('Block skipped: a browser policy on this host already sets ExtensionSettings. Add the ID there.');
+        notes.push(store === 'vscode'
+            ? 'Block skipped: an editor policy on this host already sets AllowedExtensions. Add the extension there.'
+            : 'Block skipped: a browser policy on this host already sets ExtensionSettings. Add the ID there.');
     } else if (job.block_state === 'failed') {
-        notes.push('The block policy could not be written.');
+        notes.push(store === 'vscode'
+            ? 'The VS Code AllowedExtensions policy could not be written.'
+            : 'The block policy could not be written.');
+    } else if (job.block_state === 'unsupported_on_macos' && job.block_reinstall) {
+        notes.push('Reinstall cannot be blocked on macOS without an MDM configuration profile.');
+    } else if (job.block_state === 'unsupported_store' && job.block_reinstall) {
+        notes.push('Reinstall blocking is not supported for this extension type.');
     }
     const open = _extRemoval.openOutput.has(h.fleet_host_id);
     const toggle = job.output
@@ -6987,6 +7085,9 @@ function _extRemovalRender() {
     const cell = document.getElementById('ext-hosts-cell');
     const pre = _extRemoval.pre;
     if (!cell || !pre) return;
+    const isIDE = _extRemoval.family === 'ide';
+    const preExt = pre.extension || {};
+    const store = String(preExt.store || '');
     const hosts = pre.hosts || [];
     const sel = _extRemoval.selected;
     const eligible = hosts.filter(h => h.eligible);
@@ -7021,10 +7122,18 @@ function _extRemovalRender() {
         bar = `<div class="ext-remove-note">${escapeHtml(pre.reason || 'Removal is not available.')}</div>`;
     } else if (_extRemoval.confirming) {
         // Cancel sits where the Remove button was, so a double click cannot confirm.
+        let macNote = '';
+        if (hasMac) {
+            if (isIDE && store === 'vscode') {
+                macNote = '<div class="text-sm ext-remove-why">macOS: the files are deleted, but only an MDM configuration profile (com.microsoft.VSCode AllowedExtensions) stops the user from installing it again.</div>';
+            } else if (!isIDE) {
+                macNote = '<div class="text-sm ext-remove-why">macOS: the files are deleted, but only a configuration profile stops the user from installing it again.</div>';
+            }
+        }
         bar = `<div class="ext-remove-confirm" role="alertdialog" aria-label="Confirm removal">
-            <div><strong>Remove ${escapeHtml(pre.extension.display_name || 'this extension')} from ${n} ${plural}?</strong>
-                <div class="text-sm ext-remove-why">Fleet runs one script on each host as root. Offline hosts run it when they next check in. The browser drops the extension at its next restart.</div>
-                ${hasMac ? '<div class="text-sm ext-remove-why">macOS: the files are deleted, but only a configuration profile stops the user from installing it again.</div>' : ''}
+            <div><strong>Remove ${escapeHtml(preExt.display_name || 'this extension')} from ${n} ${plural}?</strong>
+                <div class="text-sm ext-remove-why">Fleet runs one script on each host as root. Offline hosts run it when they next check in. The ${isIDE ? 'IDE picks the extension change up at its next restart.' : 'browser drops the extension at its next restart.'}</div>
+                ${macNote}
             </div>
             <div class="ext-remove-actions">
                 <button type="button" class="btn btn-danger btn-sm" data-ext-act="confirm" ${_extRemoval.busy ? 'disabled' : ''}>${_extRemoval.busy ? 'Sending…' : `Remove from ${n} ${plural}`}</button>
@@ -7032,9 +7141,15 @@ function _extRemovalRender() {
             </div>
         </div>`;
     } else {
+        const blockHelp = isIDE && store === 'vscode'
+            ? 'Writes the VS Code AllowedExtensions policy so the extension cannot be installed again. Linux and Windows only; macOS needs an MDM configuration profile.'
+            : 'Writes a browser policy so the extension cannot be installed again. Linux and Windows only.';
+        const blockUnsupported = isIDE && store !== 'vscode'
+            ? '<span class="text-sm ext-remove-why">Reinstall blocking is not supported for this IDE.</span>' : '';
         bar = `<div class="ext-remove-bar">
-            <label class="text-sm ext-remove-opt" ${canBlock ? '' : 'hidden'} title="Writes a browser policy so the extension cannot be installed again. Linux and Windows only.">
+            <label class="text-sm ext-remove-opt" ${canBlock ? '' : 'hidden'} title="${escapeHtml(blockHelp)}">
                 <input type="checkbox" data-ext-act="block" ${_extRemoval.block ? 'checked' : ''}> Also block reinstall</label>
+            ${blockUnsupported}
             <span class="ext-remove-actions">
                 <button type="button" class="btn btn-ghost btn-sm" data-ext-act="script" ${n ? '' : 'disabled'}>${_extRemoval.scripts ? 'Hide script' : 'View script'}</button>
                 <button type="button" class="btn btn-danger btn-sm" data-ext-act="remove" ${n ? '' : 'disabled'}>${n ? `Remove from ${n} ${plural}` : 'Select hosts to remove'}</button>
@@ -7048,7 +7163,8 @@ function _extRemovalRender() {
     const after = [
         anyQueued ? 'Queued: an online host picks the script up within about a minute; an offline host runs it when it next checks in.' : '',
         anyRemoved ? 'Removed hosts leave this list after Fleet next refreshes their software and Fleet Hound syncs.'
-            + (pre.extension.store === 'firefox' ? ' Firefox finishes the removal when it next starts, so it stays listed until then.' : '') : '',
+            + (store === 'firefox' ? ' Firefox finishes the removal when it next starts, so it stays listed until then.'
+                : isIDE ? ' The editor picks the removal up at its next restart.' : '') : '',
     ].filter(Boolean).map(t => `<div class="text-sm ext-remove-why" style="margin-top:6px;">${t}</div>`).join('');
     const fleetLine = pre.ready && pre.fleet && pre.fleet.role
         ? `<div class="text-sm ext-remove-why" style="margin-bottom:6px;">Fleet API token role: ${escapeHtml(pre.fleet.role)}</div>` : '';
@@ -7073,7 +7189,7 @@ async function _extRemovalToggleScript() {
         const out = [];
         for (const w of wanted.values()) {
             const q = new URLSearchParams({ key: _extRemoval.key, os: w.os, block: w.block ? '1' : '0' });
-            const resp = await fetch(`/api/extensions/uninstall/script?${q}`);
+            const resp = await fetch(`${_extRemoval.endpoint}/uninstall/script?${q}`);
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.error || 'script unavailable');
             out.push({ label: _EXT_OS_LABEL[w.os] || w.os, script: data.script });
@@ -7090,7 +7206,7 @@ async function _extRemovalSubmit() {
     _extRemoval.busy = true;
     _extRemovalRender();
     try {
-        const resp = await fetch('/api/extensions/uninstall', {
+        const resp = await fetch(`${_extRemoval.endpoint}/uninstall`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -7161,33 +7277,36 @@ function _wireExtensionsUI() {
         detailBody.addEventListener('click', _extRemovalOnEvent);
         detailBody.addEventListener('change', _extRemovalOnEvent);
     }
-    ['ext-risk-filter', 'ext-store-filter'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.addEventListener('change', loadExtensions);
-    });
-    const builtin = document.getElementById('ext-include-builtin');
-    if (builtin) builtin.addEventListener('change', loadExtensions);
-    const search = document.getElementById('ext-search-input');
-    if (search) search.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') loadExtensions();
-    });
-    const refresh = document.getElementById('ext-refresh-btn');
-    if (refresh) refresh.addEventListener('click', async () => {
-        try {
-            const resp = await fetch('/api/extensions/refresh', { method: 'POST' });
-            if (resp.status === 429) {
-                const data = await resp.json();
-                showStatus(`Already refreshing — retry in ${data.retry_after_sec}s`);
-            } else if (resp.ok) {
-                showStatus('Extension intel refresh queued');
-            } else {
-                const data = await resp.json();
-                showStatus(data.error || 'Refresh failed', true);
+    Object.entries(EXT_VIEWS).forEach(([family, cfg]) => {
+        const ids = cfg.ids;
+        ['risk', 'store'].forEach(key => {
+            const el = document.getElementById(ids[key]);
+            if (el) el.addEventListener('change', () => _loadExtensionFamily(family));
+        });
+        const builtin = ids.builtin ? document.getElementById(ids.builtin) : null;
+        if (builtin) builtin.addEventListener('change', () => _loadExtensionFamily(family));
+        const search = ids.search ? document.getElementById(ids.search) : null;
+        if (search) search.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') _loadExtensionFamily(family);
+        });
+        const refresh = document.getElementById(ids.refresh);
+        if (refresh) refresh.addEventListener('click', async () => {
+            try {
+                const resp = await fetch(`${cfg.api}/refresh`, { method: 'POST' });
+                if (resp.status === 429) {
+                    const data = await resp.json();
+                    showStatus(`Already refreshing — retry in ${data.retry_after_sec}s`);
+                } else if (resp.ok) {
+                    showStatus(family === 'ide' ? 'IDE extension intel refresh queued' : 'Extension intel refresh queued');
+                } else {
+                    const data = await resp.json();
+                    showStatus(data.error || 'Refresh failed', true);
+                }
+                _loadExtensionFamily(family);
+            } catch (error) {
+                showStatus('Refresh failed', true);
             }
-            loadExtensions();
-        } catch (error) {
-            showStatus('Refresh failed', true);
-        }
+        });
     });
 }
 
@@ -7887,6 +8006,8 @@ function _wireExtensionsUI() {
         AUTHORIZE: 'shadow-it',
         extension_uninstall: 'extensions',
         extensions_refresh: 'extensions',
+        ide_extension_uninstall: 'ide-extensions',
+        ide_extensions_refresh: 'ide-extensions',
         view_save: 'graph',
         view_delete: 'graph',
     };
@@ -9688,6 +9809,7 @@ function _initGraphLayoutMode() {
         ['blast-radius', 'Blast Radius'],
         ['shadow-it', 'Shadow IT'],
         ['extensions', 'Extensions'],
+        ['ide-extensions', 'IDE Extensions'],
         ['changes', 'Changes'],
     ];
 

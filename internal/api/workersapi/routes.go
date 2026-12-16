@@ -21,7 +21,12 @@ import (
 )
 
 // extWhere scopes a query to browser-extension Software nodes.
-const extWhere = "(s.kind = 'browser_extension' OR s.extension_key STARTS WITH 'ext:')"
+const extWhere = "(coalesce(s.kind, '') = 'browser_extension' OR (s.extension_key STARTS WITH 'ext:' AND coalesce(s.kind, '') <> 'ide_extension' AND NOT (s.extension_key STARTS WITH 'ext:vscode:') AND NOT (s.extension_key STARTS WITH 'ext:jetbrains:') AND NOT (s.extension_key STARTS WITH 'ext:atom:')))"
+
+// ideExtWhere scopes a query to IDE-extension Software nodes: VS Code family
+// (VS Code, Insiders, VSCodium, Cursor, Windsurf, Trae, Antigravity,
+// code-server, ...), JetBrains plugins and Atom packages.
+const ideExtWhere = "(coalesce(s.kind, '') = 'ide_extension' OR s.extension_key STARTS WITH 'ext:vscode:' OR s.extension_key STARTS WITH 'ext:jetbrains:' OR s.extension_key STARTS WITH 'ext:atom:')"
 
 type routes struct{ d *app.Deps }
 
@@ -39,6 +44,12 @@ func Register(mux *http.ServeMux, d *app.Deps) {
 	mux.HandleFunc("GET /api/extensions/status", rt.extensionsStatus)
 	mux.HandleFunc("POST /api/extensions/refresh", rt.extensionsRefresh)
 	mux.HandleFunc("GET /api/extensions/detail", rt.extensionDetail)
+	// Same inventory/detail/worker endpoints for the IDE extension family
+	// (VS Code family: VS Code, Cursor, Windsurf, VSCodium, ...).
+	mux.HandleFunc("GET /api/ide-extensions", func(w http.ResponseWriter, r *http.Request) { rt.extensionsFamily(w, r, true) })
+	mux.HandleFunc("GET /api/ide-extensions/status", rt.extensionsStatus)
+	mux.HandleFunc("POST /api/ide-extensions/refresh", func(w http.ResponseWriter, r *http.Request) { rt.extensionsRefreshFamily(w, r, true) })
+	mux.HandleFunc("GET /api/ide-extensions/detail", func(w http.ResponseWriter, r *http.Request) { rt.extensionDetailFamily(w, r, true) })
 }
 
 func (rt *routes) log() *slog.Logger {
@@ -166,10 +177,14 @@ func (rt *routes) oodaCycles(w http.ResponseWriter, r *http.Request) {
 }
 
 // extensionFilterClause is _extension_filter_clause: the shared WHERE for the
-// list + summary queries.
-func extensionFilterClause(r *http.Request) (string, map[string]any) {
+// list + summary queries, scoped to the browser or IDE family.
+func extensionFilterClause(r *http.Request, ide bool) (string, map[string]any) {
 	q := r.URL.Query()
-	clauses := []string{extWhere}
+	where := extWhere
+	if ide {
+		where = ideExtWhere
+	}
+	clauses := []string{where}
 	params := map[string]any{}
 
 	risk := strings.ToLower(strings.TrimSpace(argOr(q.Get("risk"), "all")))
@@ -202,7 +217,10 @@ func extensionFilterClause(r *http.Request) (string, map[string]any) {
 			"toLower(coalesce(s.display_name, '')) CONTAINS toLower($q) OR "+
 			"toLower(s.name) CONTAINS toLower($q) OR "+
 			"toLower(coalesce(s.extension_id, '')) CONTAINS toLower($q) OR "+
-			"toLower(coalesce(s.publisher, '')) CONTAINS toLower($q)"+
+			"toLower(coalesce(s.publisher, '')) CONTAINS toLower($q) OR "+
+			"toLower(coalesce(s.vendor, '')) CONTAINS toLower($q) OR "+
+			"toLower(coalesce(s.extension_for, '')) CONTAINS toLower($q) OR "+
+			"toLower(coalesce(s.store_category, '')) CONTAINS toLower($q)"+
 			")")
 		params["q"] = search
 	}
@@ -323,6 +341,7 @@ func groupRows(rows []map[string]any) []map[string]any {
 					"store":                  props["store"],
 					"extension_id":           props["extension_id"],
 					"browser":                props["browser"],
+					"extension_for":          props["extension_for"],
 					"vendor":                 props["vendor"],
 					"publisher":              props["publisher"],
 					"publisher_reputable":    truthy(props["publisher_reputable"]),
@@ -335,6 +354,14 @@ func groupRows(rows []map[string]any) []map[string]any {
 					"rating":                 props["rating"],
 					"rating_count":           props["rating_count"],
 					"category":               props["category"],
+					"store_category":         props["store_category"],
+					"store_name":             props["store_name"],
+					"publisher_id":           props["publisher_id"],
+					"publisher_domain":       props["publisher_domain"],
+					"ide_categories":         or(props["ide_categories"], []any{}),
+					"ide_tags":               or(props["ide_tags"], []any{}),
+					"executes_code":          props["executes_code"],
+					"extension_kind":         props["extension_kind"],
 					"manifest_version":       props["manifest_version"],
 					"permissions":            or(props["permissions"], []any{}),
 					"host_permissions":       or(props["host_permissions"], []any{}),
@@ -424,6 +451,10 @@ func pyStr(v any) string {
 }
 
 func (rt *routes) extensions(w http.ResponseWriter, r *http.Request) {
+	rt.extensionsFamily(w, r, false)
+}
+
+func (rt *routes) extensionsFamily(w http.ResponseWriter, r *http.Request, ide bool) {
 	rt.d.EnsureExtensionWorker()
 	ctx := r.Context()
 	if !rt.dbAvailable(ctx) {
@@ -431,7 +462,7 @@ func (rt *routes) extensions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := httpx.Clamp(httpx.ArgInt(r, "limit", 1000), 1, 5000)
-	where, params := extensionFilterClause(r)
+	where, params := extensionFilterClause(r, ide)
 
 	listQuery := fmt.Sprintf(`
         MATCH (s:Software)
@@ -509,6 +540,7 @@ func (rt *routes) extensions(w http.ResponseWriter, r *http.Request) {
 		"summary":    summary,
 		"total":      summary["total"],
 		"worker":     rt.extensionStatusSnapshot(),
+		"family":     map[bool]string{false: "browser", true: "ide"}[ide],
 	})
 }
 
@@ -531,11 +563,19 @@ func (rt *routes) extensionsStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rt *routes) extensionsRefresh(w http.ResponseWriter, r *http.Request) {
+	rt.extensionsRefreshFamily(w, r, false)
+}
+
+func (rt *routes) extensionsRefreshFamily(w http.ResponseWriter, r *http.Request, ide bool) {
 	rt.d.EnsureExtensionWorker()
 	c := rt.cfg()
+	action, details := "extensions_refresh", "manual extension intel refresh requested"
+	if ide {
+		action, details = "ide_extensions_refresh", "manual IDE extension intel refresh requested"
+	}
 	rt.fire(w, c.ExtensionWorkerEnabled, "Extension worker disabled", extworker.FireTrigger,
 		c.ExtensionWorkerTriggerPath, config.ExtensionManualTriggerCooldown,
-		"extensions_refresh", "manual extension intel refresh requested")
+		action, details)
 }
 
 // detailNullFields: the worker writes NULL (property removed) for fields a
@@ -544,13 +584,21 @@ var detailNullFields = []string{
 	"risk_band", "risk_score", "capability_score", "trust_score",
 	"threat_score", "exposure_score", "install_users",
 	"manifest_version", "rating", "rating_count", "publisher",
-	"store_status", "store_url", "latest_version", "category",
+	"publisher_id", "publisher_domain", "store_status", "store_url",
+	"store_name", "store_category", "latest_version", "category",
 	"store_updated_at", "store_featured", "established_publisher",
 	"developer_verified", "developer_email", "developer_website", "trader",
-	"privacy_disclosure", "privacy_policy_url",
+	"privacy_disclosure", "privacy_policy_url", "extension_kind", "executes_code",
+	"ide_categories", "ide_tags", "extension_for", "vendor", "browser",
+	"permissions", "host_permissions", "content_script_matches",
+	"publisher_reputable", "known_bad", "is_builtin",
 }
 
 func (rt *routes) extensionDetail(w http.ResponseWriter, r *http.Request) {
+	rt.extensionDetailFamily(w, r, false)
+}
+
+func (rt *routes) extensionDetailFamily(w http.ResponseWriter, r *http.Request, ide bool) {
 	rt.d.EnsureExtensionWorker()
 	ctx := r.Context()
 	key := strings.TrimSpace(r.URL.Query().Get("key"))
@@ -563,11 +611,15 @@ func (rt *routes) extensionDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nameFallback := strings.TrimPrefix(key, "name:")
+	where := extWhere
+	if ide {
+		where = ideExtWhere
+	}
 	// Extension guard: without it, key=<any software name> returned that
 	// node's full property map.
 	query := `
         MATCH (s:Software)
-        WHERE (s.extension_key = $key OR s.name = $name_fallback) AND ` + extWhere + `
+        WHERE (s.extension_key = $key OR s.name = $name_fallback) AND ` + where + `
         OPTIONAL MATCH (s)-[r:INSTALLED_ON]->(h:Host)
         RETURN properties(s) AS props,
                collect(DISTINCT {

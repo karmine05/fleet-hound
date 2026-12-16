@@ -8,7 +8,10 @@ import (
 	"unicode"
 )
 
-var browserExtensionSources = set("chrome_extensions", "firefox_addons", "safari_extensions", "ie_extensions")
+var (
+	browserExtensionSources = set("chrome_extensions", "firefox_addons", "safari_extensions", "ie_extensions")
+	ideExtensionSources     = set("vscode_extensions", "jetbrains_plugins", "atom_packages")
+)
 
 // chromiumBuiltinIDs are Chrome/Edge component extensions. Path heuristics
 // cover the long tail; these IDs cover builds where Fleet does not return an
@@ -214,6 +217,166 @@ func WithSafariApp(ext map[string]any, apps map[string]any) map[string]any {
 	return out
 }
 
+// vscodeExtIDRe validates a Marketplace extension key (publisher.name): the
+// publisher part has no dot; the name part may contain dots/hyphens/etc.
+// Local paths, spaces and control characters never pass, so an invalid ID
+// falls back to a hash key and is never sent to a marketplace or script.
+var (
+	vscodeExtIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}\.[a-z0-9][a-z0-9._-]{0,127}$`)
+	jetbrainsLeafRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	atomPackageNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+)
+
+// pathLeaf returns the final non-empty path segment, accepting both POSIX
+// and Windows separators.
+func pathLeaf(p string) string {
+	p = strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"), "/")
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
+// softwareInstalledPaths extracts Fleet's installed_paths (string or list)
+// into a clean string slice.
+func softwareInstalledPaths(software map[string]any) []string {
+	raw, ok := toList(software["installed_paths"])
+	if !ok {
+		raw = nil
+		if truthy(software["installed_paths"]) {
+			raw = []any{software["installed_paths"]}
+		}
+	}
+	paths := []string{}
+	for _, p := range raw {
+		if truthy(p) {
+			paths = append(paths, pyStr(p))
+		}
+	}
+	return paths
+}
+
+// inferIDEEdition maps a VS Code-family extension path to the canonical
+// vscode_edition value Fleet/osquery reports for that directory. Returns ""
+// when no known editor root matches.
+func inferIDEEdition(paths []string) string {
+	for _, p := range paths {
+		lp := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+		switch {
+		case strings.Contains(lp, "/.local/share/code-server/"):
+			return "code_server"
+		case strings.Contains(lp, "/.cursor-server/") || strings.Contains(lp, "/.cursor/"):
+			return "cursor"
+		case strings.Contains(lp, "/.windsurf-server/") || strings.Contains(lp, "/.windsurf/") || strings.Contains(lp, "/.devin/"):
+			return "windsurf"
+		case strings.Contains(lp, "/.vscode-server-insiders/") || strings.Contains(lp, "/.vscode-insiders/"):
+			return "vscode_insiders"
+		case strings.Contains(lp, "/.vscode-server/") || strings.Contains(lp, "/.vscode/"):
+			return "vscode"
+		case strings.Contains(lp, "/.vscodium-server-insiders/") || strings.Contains(lp, "/.vscodium-insiders/"):
+			return "vscodium_insiders"
+		case strings.Contains(lp, "/.vscode-oss/") || strings.Contains(lp, "/.vscodium-server/") || strings.Contains(lp, "/.vscodium/"):
+			return "vscodium"
+		case strings.Contains(lp, "/.trae-server/") || strings.Contains(lp, "/.trae-cn/") || strings.Contains(lp, "/.trae/"):
+			return "trae"
+		case strings.Contains(lp, "/.antigravity-server/") || strings.Contains(lp, "/.antigravity-ide/") || strings.Contains(lp, "/.antigravity/"):
+			return "antigravity"
+		case strings.Contains(lp, "/.kiro/"):
+			return "kiro"
+		}
+	}
+	return ""
+}
+
+// deriveIDEIdentity builds the canonical identity for an IDE extension row.
+// VS Code family extensions use the Marketplace key publisher.name (never
+// Fleet's extension_id, which osquery fills with a local UUID). JetBrains and
+// Atom rows have no store key in the inventory, so they get a stable hash key
+// and remain inventory-only.
+func deriveIDEIdentity(software map[string]any, source string) map[string]any {
+	name := cleanStr(software["name"])
+	displayName := cleanStr(software["display_name"])
+	installedPaths := softwareInstalledPaths(software)
+	var paths, first any
+	if len(installedPaths) > 0 {
+		n := min(len(installedPaths), 10)
+		paths = append([]string(nil), installedPaths[:n]...)
+		first = installedPaths[0]
+	}
+	dn := displayName
+	if dn == "" {
+		dn = name
+	}
+	normalized := strings.ToLower(pyStrip(name))
+	store := "vscode"
+	extID := ""
+	edition := strings.ToLower(cleanStr(software["extension_for"]))
+	if edition == "" {
+		edition = inferIDEEdition(installedPaths)
+	}
+	switch source {
+	case "vscode_extensions":
+		if vscodeExtIDRe.MatchString(normalized) {
+			extID = normalized
+		}
+		if edition == "" {
+			edition = "vscode"
+		}
+	case "jetbrains_plugins":
+		store = "jetbrains"
+		if edition == "" {
+			edition = "jetbrains"
+		}
+		// osquery's jetbrains_plugins path is the plugin folder or .jar file;
+		// its leaf is the stable removal key (the marketplace xmlId is not
+		// exposed by Fleet's software inventory).
+		if len(installedPaths) > 0 {
+			if leaf := pathLeaf(installedPaths[0]); jetbrainsLeafRe.MatchString(leaf) {
+				extID = leaf
+			}
+		}
+		if extID == "" {
+			slug := strings.ToLower(strings.TrimSpace(name))
+			if jetbrainsLeafRe.MatchString(slug) {
+				extID = slug
+			}
+		}
+	case "atom_packages":
+		store = "atom"
+		edition = "atom"
+		if atomPackageNameRe.MatchString(normalized) {
+			extID = normalized
+		} else if len(installedPaths) > 0 {
+			if leaf := strings.ToLower(pathLeaf(installedPaths[0])); atomPackageNameRe.MatchString(leaf) {
+				extID = leaf
+			}
+		}
+	}
+	var extensionKey string
+	if extID != "" {
+		extensionKey = strings.ToLower("ext:" + store + ":" + extID)
+	} else {
+		src := strings.ToLower(store + ":" + cleanStr(software["vendor"]) + ":" + name)
+		if name == "" {
+			src = strings.ToLower(store + ":" + displayName)
+		}
+		sum := sha1.Sum([]byte(src)) // #nosec G401 -- not security: stable fallback key, see import
+		extensionKey = "ext:" + store + ":name:" + hex.EncodeToString(sum[:])[:16]
+	}
+	return map[string]any{
+		"kind":            "ide_extension",
+		"store":           store,
+		"extension_id":    optStr(extID),
+		"extension_key":   extensionKey,
+		"browser":         nil,
+		"extension_for":   optStr(edition),
+		"display_name":    optStr(dn),
+		"installed_paths": paths,
+		"installed_path":  first,
+		"is_builtin":      false,
+	}
+}
+
 // DeriveExtensionIdentity replaces derive_extension_identity(software):
 // additive extension fields (kind, extension_id, extension_key, browser,
 // store, ...) for a Fleet software row, or nil when it is not an extension.
@@ -224,6 +387,9 @@ func DeriveExtensionIdentity(software map[string]any) map[string]any {
 		return nil
 	}
 	source := strings.ToLower(cleanStr(software["source"]))
+	if has(ideExtensionSources, source) {
+		return deriveIDEIdentity(software, source)
+	}
 	if !has(browserExtensionSources, source) {
 		return nil
 	}
@@ -231,19 +397,7 @@ func DeriveExtensionIdentity(software map[string]any) map[string]any {
 	displayName := cleanStr(software["display_name"])
 	browser := strings.ToLower(cleanStr(software["browser"]))
 	extensionFor := strings.ToLower(cleanStr(software["extension_for"]))
-	raw, ok := toList(software["installed_paths"])
-	if !ok {
-		raw = nil
-		if truthy(software["installed_paths"]) {
-			raw = []any{software["installed_paths"]}
-		}
-	}
-	installedPaths := []string{}
-	for _, p := range raw {
-		if truthy(p) {
-			installedPaths = append(installedPaths, pyStr(p))
-		}
-	}
+	installedPaths := softwareInstalledPaths(software)
 
 	store := inferStore(source, browser, extensionFor, installedPaths)
 	extID := cleanStr(software["extension_id"])

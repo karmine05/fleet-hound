@@ -340,6 +340,9 @@ func (in *Ingestion) CreateConstraints(ctx context.Context) error {
 	if err := migrateExtensionNamesToKeys(ctx, s); err != nil {
 		slog.Warn(fmt.Sprintf("extension_key name migration skipped: %v", err))
 	}
+	if err := migrateIDEExtensions(ctx, s); err != nil {
+		slog.Warn(fmt.Sprintf("IDE extension migration skipped: %v", err))
+	}
 	return nil
 }
 
@@ -357,6 +360,274 @@ func isPathyName(n string) bool {
 
 func isAlpha(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r > 0x7f && strings.ToUpper(string(r)) != strings.ToLower(string(r)))
+}
+
+// migrateIDEExtensions converts legacy IDE Software nodes (from before IDE
+// extensions had their own identity: vscode_extensions, jetbrains_plugins and
+// atom_packages rows were plain :Software nodes named after the display name
+// or publisher.name) into canonical ide_extension nodes with extension_key
+// ext:<store>:<id>, absorbing an existing canonical node when present.
+func migrateIDEExtensions(ctx context.Context, s *sess) error {
+	rows, err := s.rows(ctx, `
+            MATCH (s:Software)
+            WHERE (coalesce(s.kind, '') <> 'ide_extension'
+                   OR s.extension_key IS NULL
+                   OR s.name <> coalesce(s.extension_key, ''))
+              AND (any(x IN coalesce(s.sources, []) WHERE x IN ['vscode_extensions', 'jetbrains_plugins', 'atom_packages'])
+                   OR coalesce(s.store, '') IN ['vscode', 'jetbrains', 'atom'])
+            OPTIONAL MATCH (s)-[r:INSTALLED_ON]->(h:Host)
+            RETURN s.name AS name, s.display_name AS display_name,
+                   coalesce(s.vendor, '') AS vendor,
+                   coalesce(s.extension_for, '') AS extension_for,
+                   coalesce(s.sources, []) AS sources,
+                   coalesce(s.store, '') AS store,
+                   s.installed_paths AS installed_paths,
+                   collect(DISTINCT r.installed_path) AS rel_paths
+        `, nil)
+	if err != nil {
+		return err
+	}
+	type ideNode struct {
+		oldName, newName string
+		ext              map[string]any
+	}
+	var work []ideNode
+	seen := map[string]bool{}
+	for _, row := range rows {
+		oldName, _ := row["name"].(string)
+		if oldName == "" || seen[oldName] {
+			continue
+		}
+		seen[oldName] = true
+		paths := migrationPaths(row["installed_paths"], row["rel_paths"])
+		store, _ := row["store"].(string)
+		store = strings.ToLower(store)
+		// Node already carries a canonical IDE key: only ensure its kind,
+		// store and extension_* fields are intact.
+		if strings.HasPrefix(oldName, "ext:") {
+			ident := map[string]any{"kind": "ide_extension", "extension_key": oldName, "browser": nil}
+			for _, prefix := range []string{"ext:vscode:", "ext:jetbrains:", "ext:atom:"} {
+				if strings.HasPrefix(oldName, prefix) {
+					ident["store"] = strings.TrimSuffix(strings.TrimPrefix(prefix, "ext:"), ":")
+					ident["extension_id"] = strings.TrimPrefix(oldName, prefix)
+					break
+				}
+			}
+			if ident["store"] == nil {
+				continue // a browser key never belongs here
+			}
+			if dn, ok := row["display_name"].(string); ok && strings.TrimSpace(dn) != "" {
+				ident["display_name"] = strings.TrimSpace(dn)
+			}
+			if len(paths) > 0 {
+				ident["installed_paths"] = paths
+				ident["installed_path"] = paths[0]
+			}
+			work = append(work, ideNode{oldName: oldName, newName: oldName, ext: ident})
+			continue
+		}
+		source := ""
+		sources := asStringSlice(row["sources"])
+		for _, cand := range []string{"vscode_extensions", "jetbrains_plugins", "atom_packages"} {
+			for _, raw := range sources {
+				if raw == cand {
+					source = cand
+					break
+				}
+			}
+			if source != "" {
+				break
+			}
+		}
+		if source == "" {
+			switch store {
+			case "vscode":
+				source = "vscode_extensions"
+			case "jetbrains":
+				source = "jetbrains_plugins"
+			case "atom":
+				source = "atom_packages"
+			}
+		}
+		if source == "" {
+			continue
+		}
+		software := map[string]any{
+			"source":        source,
+			"name":          oldName,
+			"display_name":  row["display_name"],
+			"vendor":        row["vendor"],
+			"extension_for": row["extension_for"],
+		}
+		if len(paths) > 0 {
+			software["installed_paths"] = paths
+		}
+		ext := extintel.DeriveExtensionIdentity(software)
+		if ext == nil {
+			continue
+		}
+		newName, _ := ext["extension_key"].(string)
+		if newName == "" {
+			continue
+		}
+		work = append(work, ideNode{oldName: oldName, newName: newName, ext: ext})
+	}
+	renamed, absorbed := 0, 0
+	for _, w := range work {
+		newName := w.newName
+		params := map[string]any{
+			"old": w.oldName, "new": newName,
+			"store": w.ext["store"], "ext_id": w.ext["extension_id"],
+			"ext_for": w.ext["extension_for"], "display": w.ext["display_name"],
+			"paths": w.ext["installed_paths"], "first": w.ext["installed_path"],
+		}
+		if newName != w.oldName {
+			clash, err := s.single(ctx, "MATCH (x:Software {name: $new}) RETURN x.name AS n", map[string]any{"new": newName})
+			if err != nil {
+				return err
+			}
+			if clash != nil {
+				// A canonical node already exists (e.g. fresh ingestion ran
+				// before migration): fold the legacy node into it.
+				if err := s.exec(ctx, `
+                        MATCH (old:Software {name: $old})-[r:INSTALLED_ON]->(h:Host)
+                        MATCH (canon:Software {name: $new})
+                        MERGE (canon)-[nr:INSTALLED_ON]->(h)
+                        ON CREATE SET nr.first_seen = r.first_seen
+                        SET nr.version = coalesce(nr.version, r.version),
+                            nr.source = coalesce(nr.source, r.source),
+                            nr.browser = coalesce(nr.browser, r.browser),
+                            nr.extension_for = coalesce(nr.extension_for, r.extension_for),
+                            nr.installed_path = coalesce(nr.installed_path, r.installed_path),
+                            nr.extension_key = coalesce(nr.extension_key, r.extension_key, $new),
+                            nr.last_seen = CASE
+                                WHEN r.last_seen IS NOT NULL AND (nr.last_seen IS NULL OR r.last_seen > nr.last_seen)
+                                THEN r.last_seen ELSE nr.last_seen END,
+                            nr.first_seen = CASE
+                                WHEN r.first_seen IS NOT NULL AND (nr.first_seen IS NULL OR r.first_seen < nr.first_seen)
+                                THEN r.first_seen ELSE nr.first_seen END
+                        DELETE r
+                    `, params); err != nil {
+					return err
+				}
+				if err := s.exec(ctx, `
+                        MATCH (canon:Software {name: $new}), (old:Software {name: $old})
+                        SET canon.kind = 'ide_extension',
+                            canon.store = coalesce(canon.store, $store),
+                            canon.extension_key = coalesce(canon.extension_key, $new),
+                            canon.extension_id = coalesce(canon.extension_id, $ext_id),
+                            canon.extension_for = coalesce(canon.extension_for, $ext_for),
+                            canon.installed_paths = coalesce(canon.installed_paths, $paths),
+                            canon.installed_path = coalesce(canon.installed_path, $first),
+                            canon.display_name = coalesce(canon.display_name, old.display_name, $display),
+                            canon.browser = NULL,
+                            canon.is_builtin = false
+                        WITH old
+                        DETACH DELETE old
+                    `, params); err != nil {
+					return err
+				}
+				absorbed++
+			} else {
+				if err := s.exec(ctx, `
+                        MATCH (s:Software {name: $old})
+                        SET s.name = $new,
+                            s.kind = 'ide_extension',
+                            s.store = coalesce($store, s.store),
+                            s.extension_key = $new,
+                            s.extension_id = CASE WHEN $ext_id IS NOT NULL THEN $ext_id ELSE s.extension_id END,
+                            s.extension_for = coalesce(s.extension_for, $ext_for),
+                            s.installed_paths = coalesce(s.installed_paths, $paths),
+                            s.installed_path = coalesce(s.installed_path, $first),
+                            s.display_name = coalesce(s.display_name, $display),
+                            s.browser = NULL,
+                            s.is_builtin = false
+                    `, params); err != nil {
+					return err
+				}
+				renamed++
+			}
+		} else {
+			if err := s.exec(ctx, `
+                    MATCH (s:Software {name: $new})
+                    SET s.kind = 'ide_extension',
+                        s.store = coalesce(s.store, $store),
+                        s.extension_key = $new,
+                        s.extension_id = coalesce(s.extension_id, $ext_id),
+                        s.extension_for = coalesce(s.extension_for, $ext_for),
+                        s.installed_paths = coalesce(s.installed_paths, $paths),
+                        s.installed_path = coalesce(s.installed_path, $first),
+                        s.display_name = coalesce(s.display_name, $display),
+                        s.browser = NULL,
+                        s.is_builtin = false
+                `, params); err != nil {
+				return err
+			}
+		}
+		if err := s.exec(ctx, `
+                MATCH (s:Software {name: $new})-[r:INSTALLED_ON]->(h:Host)
+                SET r.extension_key = coalesce(r.extension_key, $new)
+            `, map[string]any{"new": newName}); err != nil {
+			return err
+		}
+	}
+	if len(work) > 0 {
+		slog.Info(fmt.Sprintf("IDE extension migration done renamed=%d absorbed=%d candidates=%d",
+			renamed, absorbed, len(work)))
+	}
+	if renamed+absorbed > 0 {
+		// Legacy nodes had no installed_paths (old ingestion did not treat IDE
+		// sources as extensions), so store-install trust and host paths would
+		// stay missing. Clear the software sync watermark on hosts with IDE
+		// extensions so this ETL pass rebuilds their software rows with paths.
+		if err := s.exec(ctx, `
+                MATCH (ide:Software {kind: 'ide_extension'})-[:INSTALLED_ON]->(h:Host)
+                WHERE h.fleet_software_updated_at_synced IS NOT NULL
+                SET h.fleet_software_updated_at_synced = NULL
+            `, nil); err != nil {
+			slog.Warn(fmt.Sprintf("IDE extension migration: clearing host software watermark failed: %v", err))
+		}
+	}
+	return nil
+}
+
+// migrationPaths returns the node's installed_paths (or its host relationship
+// installed_path values) as a non-empty sorted string slice, so a legacy
+// node's derived IDE identity matches the Fleet row ingested later.
+func migrationPaths(nodePaths, relPaths any) []string {
+	out := asStringSlice(nodePaths)
+	if len(out) == 0 {
+		out = asStringSlice(relPaths)
+	}
+	clean := make([]string, 0, len(out))
+	for _, p := range out {
+		if p = strings.TrimSpace(p); p != "" {
+			clean = append(clean, p)
+		}
+	}
+	sort.Strings(clean)
+	return clean
+}
+
+func asStringSlice(v any) []string {
+	switch t := v.(type) {
+	case []string:
+		return append([]string(nil), t...)
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, x := range t {
+			if s, ok := x.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if t == "" {
+			return nil
+		}
+		return []string{t}
+	}
+	return nil
 }
 
 // migrateExtensionNamesToKeys is _migrate_extension_names_to_keys: rename
@@ -491,7 +762,9 @@ func migrateExtensionNamesToKeys(ctx context.Context, s *sess) error {
                         MATCH (s:Software {name: $old})
                         SET s.name = $k,
                             s.display_name = coalesce(s.display_name, $old),
-                            s.kind = coalesce(s.kind, 'browser_extension'),
+                            s.kind = coalesce(s.kind, CASE WHEN $k STARTS WITH 'ext:vscode:'
+                                    OR $k STARTS WITH 'ext:jetbrains:' OR $k STARTS WITH 'ext:atom:'
+                                THEN 'ide_extension' ELSE 'browser_extension' END),
                             s.extension_key = $k
                         `, map[string]any{"old": survivor, "k": key}); err != nil {
 					return err
@@ -503,7 +776,9 @@ func migrateExtensionNamesToKeys(ctx context.Context, s *sess) error {
 			}
 		} else if err := s.exec(ctx, `
                     MATCH (s:Software {name: $k})
-                    SET s.kind = coalesce(s.kind, 'browser_extension'),
+                    SET s.kind = coalesce(s.kind, CASE WHEN $k STARTS WITH 'ext:vscode:'
+                                OR $k STARTS WITH 'ext:jetbrains:' OR $k STARTS WITH 'ext:atom:'
+                            THEN 'ide_extension' ELSE 'browser_extension' END),
                         s.extension_key = $k
                     `, map[string]any{"k": key}); err != nil {
 			return err

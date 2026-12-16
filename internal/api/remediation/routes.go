@@ -32,8 +32,12 @@ const (
 )
 
 // extWhere scopes a query to browser-extension Software nodes (same guard as
-// the inventory routes).
-const extWhere = "(s.kind = 'browser_extension' OR s.extension_key STARTS WITH 'ext:')"
+// the inventory routes); ideExtWhere scopes the IDE extension family (VS Code
+// family, JetBrains plugins, Atom packages).
+const (
+	extWhere    = "(coalesce(s.kind, '') = 'browser_extension' OR (s.extension_key STARTS WITH 'ext:' AND coalesce(s.kind, '') <> 'ide_extension' AND NOT (s.extension_key STARTS WITH 'ext:vscode:') AND NOT (s.extension_key STARTS WITH 'ext:jetbrains:') AND NOT (s.extension_key STARTS WITH 'ext:atom:')))"
+	ideExtWhere = "(coalesce(s.kind, '') = 'ide_extension' OR s.extension_key STARTS WITH 'ext:vscode:' OR s.extension_key STARTS WITH 'ext:jetbrains:' OR s.extension_key STARTS WITH 'ext:atom:')"
+)
 
 type routes struct{ d *app.Deps }
 
@@ -44,6 +48,11 @@ func Register(mux *http.ServeMux, d *app.Deps) {
 	mux.HandleFunc("GET /api/extensions/uninstall/script", rt.script)
 	mux.HandleFunc("GET /api/extensions/uninstall/jobs", rt.jobs)
 	mux.HandleFunc("POST /api/extensions/uninstall", rt.uninstall)
+	// IDE extensions (VS Code family, JetBrains, Atom).
+	mux.HandleFunc("GET /api/ide-extensions/uninstall/preflight", func(w http.ResponseWriter, r *http.Request) { rt.preflightFamily(w, r, true) })
+	mux.HandleFunc("GET /api/ide-extensions/uninstall/script", func(w http.ResponseWriter, r *http.Request) { rt.scriptFamily(w, r, true) })
+	mux.HandleFunc("GET /api/ide-extensions/uninstall/jobs", func(w http.ResponseWriter, r *http.Request) { rt.jobsFamily(w, r, true) })
+	mux.HandleFunc("POST /api/ide-extensions/uninstall", func(w http.ResponseWriter, r *http.Request) { rt.uninstallFamily(w, r, true) })
 }
 
 func (rt *routes) log() *slog.Logger {
@@ -98,10 +107,14 @@ func (e *extension) unsupported() string {
 }
 
 // lookup reads an extension and the hosts it is installed on. nil = unknown key.
-func (rt *routes) lookup(ctx context.Context, key string) (*extension, error) {
+func (rt *routes) lookup(ctx context.Context, key string, ide bool) (*extension, error) {
+	where := extWhere
+	if ide {
+		where = ideExtWhere
+	}
 	rows, err := rt.d.DB.Query(ctx, `
         MATCH (s:Software)
-        WHERE s.extension_key = $key AND `+extWhere+`
+        WHERE s.extension_key = $key AND `+where+`
         OPTIONAL MATCH (s)-[r:INSTALLED_ON]->(h:Host)
         RETURN s.store AS store, s.extension_id AS extension_id,
                coalesce(s.display_name, s.name) AS display_name,
@@ -178,12 +191,12 @@ func keyParam(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 // load is lookup plus the shared error replies.
-func (rt *routes) load(w http.ResponseWriter, r *http.Request, key string) *extension {
+func (rt *routes) load(w http.ResponseWriter, r *http.Request, key string, ide bool) *extension {
 	if rt.d.DB == nil || !rt.d.DB.Available(r.Context()) {
 		httpx.Error(w, http.StatusInternalServerError, "Database connection failed")
 		return nil
 	}
-	ext, err := rt.lookup(r.Context(), key)
+	ext, err := rt.lookup(r.Context(), key, ide)
 	if err != nil {
 		rt.log().Error("extension removal lookup failed", "err", err)
 		httpx.ErrorMsg(w, http.StatusInternalServerError, "Extension query failed", httpx.DebugMsg(rt.d.Debug(), err))
@@ -228,11 +241,15 @@ func forEach(ctx context.Context, n int, fn func(i int)) {
 }
 
 func (rt *routes) preflight(w http.ResponseWriter, r *http.Request) {
+	rt.preflightFamily(w, r, false)
+}
+
+func (rt *routes) preflightFamily(w http.ResponseWriter, r *http.Request, ide bool) {
 	key, ok := keyParam(w, r)
 	if !ok {
 		return
 	}
-	ext := rt.load(w, r, key)
+	ext := rt.load(w, r, key, ide)
 	if ext == nil {
 		return
 	}
@@ -347,11 +364,15 @@ func (rt *routes) preflight(w http.ResponseWriter, r *http.Request) {
 
 // script returns the exact script a removal would send, for review.
 func (rt *routes) script(w http.ResponseWriter, r *http.Request) {
+	rt.scriptFamily(w, r, false)
+}
+
+func (rt *routes) scriptFamily(w http.ResponseWriter, r *http.Request, ide bool) {
 	key, ok := keyParam(w, r)
 	if !ok {
 		return
 	}
-	ext := rt.load(w, r, key)
+	ext := rt.load(w, r, key, ide)
 	if ext == nil {
 		return
 	}
@@ -382,6 +403,9 @@ func applyResult(job *remediate.Job, res *fleet.ScriptResult) {
 	case code == 0 && out.Result == "not_found":
 		job.Status = remediate.StatusNotFound
 		job.Detail = "The extension was not found on disk. It may already be gone, or it is an unpacked extension outside the browser profile."
+		if remediate.IsIDEStore(job.Store) {
+			job.Detail = "The extension was not found on disk. It may already be gone, or it lives outside the editor's user extension directories."
+		}
 	case code == -2:
 		job.Status = remediate.StatusFailed
 		job.Detail = "Scripts are turned off on this host."
@@ -446,6 +470,11 @@ func (rt *routes) refreshJobs(ctx context.Context, key string) []remediate.Job {
 }
 
 func (rt *routes) jobs(w http.ResponseWriter, r *http.Request) {
+	rt.jobsFamily(w, r, false)
+}
+
+func (rt *routes) jobsFamily(w http.ResponseWriter, r *http.Request, ide bool) {
+	_ = ide
 	key, ok := keyParam(w, r)
 	if !ok {
 		return
@@ -500,6 +529,10 @@ func hostIDs(v any) ([]int64, bool) {
 }
 
 func (rt *routes) uninstall(w http.ResponseWriter, r *http.Request) {
+	rt.uninstallFamily(w, r, false)
+}
+
+func (rt *routes) uninstallFamily(w http.ResponseWriter, r *http.Request, ide bool) {
 	if !rt.enabled() {
 		httpx.Error(w, http.StatusForbidden, "Extension removal is turned off")
 		return
@@ -528,7 +561,7 @@ func (rt *routes) uninstall(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, fmt.Sprintf("At most %d hosts per request", maxHostsPerRequest))
 		return
 	}
-	ext := rt.load(w, r, key)
+	ext := rt.load(w, r, key, ide)
 	if ext == nil {
 		return
 	}
@@ -617,7 +650,11 @@ func (rt *routes) uninstall(w http.ResponseWriter, r *http.Request) {
 		// The scripts are already queued in Fleet; say so instead of failing.
 		rt.log().Error("uninstall job save failed", "err", err)
 	}
-	rt.d.Audit("extension_uninstall", fmt.Sprintf(
+	auditAction := "extension_uninstall"
+	if ide {
+		auditAction = "ide_extension_uninstall"
+	}
+	rt.d.Audit(auditAction, fmt.Sprintf(
 		"key=%s id=%s store=%s block=%t requested=%d queued=%d rejected=%d hosts=%s",
 		ext.Key, ext.ID, ext.Store, block, len(jobs), queued, len(jobs)-queued, strings.Join(queuedHosts, ",")))
 

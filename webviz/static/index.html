@@ -81,6 +81,8 @@
                     id="tab-shadow-it" data-view="shadow-it">Shadow IT</button>
             <button class="tab-btn" role="tab" aria-selected="false" aria-controls="extensions-view"
                     id="tab-extensions" data-view="extensions">Extensions</button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ide-extensions-view"
+                    id="tab-ide-extensions" data-view="ide-extensions">IDE Extensions</button>
             <button class="tab-btn" role="tab" aria-selected="false" aria-controls="changes-view"
                     id="tab-changes" data-view="changes">Changes</button>
         </nav>
@@ -106,8 +108,8 @@
                     <strong>Skipped as system:</strong> <span id="enricher-system">0</span></div>
                 <div class="enricher-popover-row" title="deb/python/npm package-manager inventories — not applications, out of scope for app enrichment">
                     <strong>Out of scope (pkg feeds):</strong> <span id="enricher-out-of-scope">0</span></div>
-                <div class="enricher-popover-row" title="Browser extensions are scored by the separate extensions worker">
-                    <strong>Browser extensions:</strong> <span id="enricher-extensions">0</span></div>
+                <div class="enricher-popover-row" title="Browser and IDE extensions are scored by the separate extensions worker">
+                    <strong>Scored extensions:</strong> <span id="enricher-extensions">0</span></div>
                 <div class="enricher-popover-row" title="Enrichments written by this install since it first ran — includes items later cleared by re-ingests or the non-software purge">
                     <strong>Lifetime enrichments:</strong> <span id="enricher-lifetime">0</span></div>
                 <div class="enricher-sources" title="Per-source health. A source that cannot be reached reads as down — never as missing data.">
@@ -1096,6 +1098,85 @@
                             </thead>
                             <tbody id="extensions-tbody">
                                 <tr><td colspan="7"><div class="empty-state"><div class="empty-state-icon">&#8981;</div><div>Search or switch filters to load extensions</div></div></td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <!-- IDE Extensions View (VS Code family, JetBrains, Atom) -->
+    <div id="ide-extensions-view" class="view-container" role="tabpanel" aria-labelledby="tab-ide-extensions">
+        <div class="extensions-dashboard">
+            <aside class="sidebar" style="height: fit-content;">
+                <h3>IDE Extensions</h3>
+                <p class="extensions-worker" id="ide-ext-worker-line" style="margin-top:4px;">Worker: -</p>
+                <div class="control-group">
+                    <label for="ide-ext-search-input">Search</label>
+                    <input type="search" id="ide-ext-search-input" placeholder="Name, ID, publisher, IDE…" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="control-group">
+                    <label for="ide-ext-risk-filter">Risk</label>
+                    <select id="ide-ext-risk-filter">
+                        <option value="all" selected>All</option>
+                        <option value="critical">Critical</option>
+                        <option value="high">High</option>
+                        <option value="medium">Medium</option>
+                        <option value="low">Low</option>
+                        <option value="unassessed">Unassessed</option>
+                    </select>
+                </div>
+                <div class="control-group">
+                    <label for="ide-ext-store-filter">IDE / registry</label>
+                    <select id="ide-ext-store-filter">
+                        <option value="all" selected>All</option>
+                        <option value="vscode">VS Code family</option>
+                        <option value="jetbrains">JetBrains</option>
+                        <option value="atom">Atom</option>
+                    </select>
+                </div>
+                <button class="btn btn-primary btn-block" id="ide-ext-refresh-btn" type="button" style="margin-top:8px;">Refresh intel</button>
+            </aside>
+            <section class="extensions-main">
+                <div class="ext-summary-bar" aria-label="IDE extension summary">
+                    <div class="ext-summary-item"><span>Extensions</span><strong id="ide-ext-total">-</strong></div>
+                    <div class="ext-summary-item"><span>Hosts affected</span><strong id="ide-ext-hosts">-</strong></div>
+                    <div class="ext-summary-item"><span>Critical</span><strong id="ide-ext-critical">-</strong></div>
+                    <div class="ext-summary-item"><span>High</span><strong id="ide-ext-high">-</strong></div>
+                    <div class="ext-summary-item"><span>Medium</span><strong id="ide-ext-medium">-</strong></div>
+                    <div class="ext-summary-item"><span>Low</span><strong id="ide-ext-low">-</strong></div>
+                </div>
+
+                <div class="ext-matrix-panel">
+                    <div class="ext-matrix-head">
+                        <h3>Prevalence &times; risk</h3>
+                        <span class="hint" id="ide-ext-matrix-hint">How widely each risk band has spread</span>
+                    </div>
+                    <div class="ext-matrix" id="ide-ext-matrix" role="table"
+                         aria-label="IDE extensions grouped by risk band and host count"></div>
+                </div>
+
+                <div class="detections-container">
+                    <div class="detections-header">
+                        <h3>IDE Extension Inventory</h3>
+                        <span class="hint" id="ide-ext-summary-line">Click a row for signals and hosts</span>
+                    </div>
+                    <div style="max-height: 600px; overflow: auto;">
+                        <table class="detections-table" id="ide-extensions-table">
+                            <thead>
+                                <tr>
+                                    <th>Extension</th>
+                                    <th>IDE / registry</th>
+                                    <th>Risk</th>
+                                    <th>Installs</th>
+                                    <th>Hosts</th>
+                                    <th>Publisher</th>
+                                    <th>Signals</th>
+                                </tr>
+                            </thead>
+                            <tbody id="ide-extensions-tbody">
+                                <tr><td colspan="7"><div class="empty-state"><div class="empty-state-icon">&#8981;</div><div>Search or switch filters to load IDE extensions</div></div></td></tr>
                             </tbody>
                         </table>
                     </div>

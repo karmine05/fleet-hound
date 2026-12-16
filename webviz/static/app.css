@@ -2426,7 +2426,8 @@ input:focus + .slider {
 /* ========================================
    EXTENSIONS VIEW
    ======================================== */
-#extensions-view {
+#extensions-view,
+#ide-extensions-view {
     padding: var(--space-5);
     overflow-y: auto;
     background: var(--bg-primary);

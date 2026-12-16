@@ -30,7 +30,7 @@ const (
                         MATCH (s:Software)-[:INSTALLED_ON]->(h:Host {platform: $platform})
                         WHERE s.category IS NULL
                           AND any(src IN coalesce(s.sources, []) WHERE src IN $shadow_it_sources)
-                          AND coalesce(s.kind, '') <> 'browser_extension'
+                          AND coalesce(s.kind, '') <> 'browser_extension' AND coalesce(s.kind, '') <> 'ide_extension'
                           AND (s.last_categorization_attempt_iso IS NULL
                                OR s.last_categorization_attempt_iso < $cutoff_iso)
                         WITH s.name AS name,

@@ -63,11 +63,13 @@ const (
 // Bump a version when the cached shape changes; pruneCache deletes the files
 // of every other version.
 const (
-	listingKeyVersion  = "v14"
+	listingKeyVersion  = "v15"
 	manifestKeyVersion = "v13"
 )
 
-const extWhere = "(s.kind = 'browser_extension' OR s.extension_key STARTS WITH 'ext:')"
+// extWhere scopes the shared extension worker to every extension identity it
+// enriches: browser extensions and IDE extensions (VS Code family).
+const extWhere = "(s.kind = 'browser_extension' OR s.kind = 'ide_extension' OR s.extension_key STARTS WITH 'ext:')"
 
 var inf = math.Inf(1)
 
@@ -89,18 +91,24 @@ func inChromeFamily(store string) bool {
 
 func inAdapterStores(store string) bool {
 	_, ok := extintel.ChromiumStores[store]
-	return ok || store == "firefox" || store == "safari"
+	return ok || store == "firefox" || store == "safari" || store == "vscode" || store == "jetbrains"
+}
+
+// isIDEStore reports whether a store belongs to the IDE extension family.
+func isIDEStore(store string) bool {
+	return store == "vscode" || store == "jetbrains" || store == "atom"
 }
 
 // Test seams (python tests monkeypatch the same names).
 var (
 	fetchChromeListings   = extintel.FetchChromeListings
 	fetchChromeMetadata   = extintel.FetchChromeMetadata
-	fetchStoreMetadata    = extintel.FetchStoreMetadata
+	fetchStoreMetadata    = extintel.FetchStoreMetadataForRecord
 	fetchMozillaBlocklist = extintel.FetchMozillaBlocklist
 	fetchThreatFeed       = extintel.FetchThreatFeed
 	loadThreatFeeds       = extintel.LoadThreatFeeds
 	analyzeExtension      = extintel.AnalyzeExtension
+	analyzeIDEExtension   = extintel.AnalyzeIDEExtension
 	knownPublishersPath   = extintel.KnownPublishersPath
 )
 
@@ -449,8 +457,13 @@ func recordFor(g *group) map[string]any {
 			record["store"] = parts[1]
 		}
 	}
-	// Current rules, not the flag ingestion stored at the last ingest.
-	record["is_builtin"] = extintel.IsBrowserBuiltin(record)
+	// Current rules, not the flag ingestion stored at the last ingest. IDE
+	// extensions have no browser-style built-in component list.
+	if isIDEStore(storeOf(record)) {
+		record["is_builtin"] = false
+	} else {
+		record["is_builtin"] = extintel.IsBrowserBuiltin(record)
+	}
 	return record
 }
 
@@ -535,6 +548,11 @@ func listingTTL(store, id string) float64 {
 	if inChromeFamily(store) {
 		return listingTTLChromeSec
 	}
+	// IDE registries refresh on the same fast 7-day cadence as Chrome:
+	// marketplace listings change often and the lookup is exact-key.
+	if store == "vscode" || store == "jetbrains" {
+		return listingTTLChromeSec
+	}
 	// Stable per-ID jitter spreads Edge/AMO refreshes over a week.
 	sum := sha1.Sum([]byte(id)) // #nosec G401 -- not security: cache key/digest must match python hashlib.sha1 on-disk format
 	jitter := uint64(binary.BigEndian.Uint32(sum[:4]))
@@ -589,8 +607,14 @@ func plan(groups []*group, cacheDir string, blocklist map[string]map[string]any,
 		if len(versions) == 0 {
 			versions = []string{pyStrOr(record["last_version"])}
 		}
-		entry := extintel.MatchBlocklist(blocklist, id, versions)
-		hits := extintel.MatchThreatFeeds(feedIndex, pyStrOr(record["store"]), id)
+		var entry map[string]any
+		var hits []map[string]any
+		// Browser blocklists/feeds are keyed by browser extension ID; they do
+		// not apply to IDE registries (JetBrains/VS Code IDs share no namespace).
+		if !isIDEStore(storeOf(record)) {
+			entry = extintel.MatchBlocklist(blocklist, id, versions)
+			hits = extintel.MatchThreatFeeds(feedIndex, pyStrOr(record["store"]), id)
+		}
 		var entryV any
 		if entry != nil {
 			entryV = entry
@@ -739,7 +763,7 @@ func listingFor(ctx context.Context, record map[string]any, cacheDir string, due
 	var meta map[string]any
 	switch {
 	case prefetched == nil:
-		meta = fetchStoreMetadata(ctx, store, id, nil, manifestFor)
+		meta = fetchStoreMetadata(ctx, store, id, record, nil, manifestFor)
 	case truthy(prefetched["listing_missing"]):
 		// Not in the listing RPC: update2 tells unlisted from removed.
 		meta = fetchChromeMetadata(ctx, id, nil, prefetched, manifestFor)
@@ -874,10 +898,22 @@ func scoreItem(ctx context.Context, it *workItem, cacheDir string, total int,
 	// The refetch may have replaced the cached listing.
 	it.fingerprint = withListing(it.base, record, cacheDir)
 	record["store_meta"] = meta
-	out.result = analyzeExtension(record, extintel.AnalyzeOptions{
-		BlocklistEntry: it.blocklistEntry, FeedHits: it.feedHits,
-		FleetHostCount: total, HasFleetHostCount: true,
-	})
+	result := map[string]any(nil)
+	if isIDEStore(storeOf(record)) {
+		result = analyzeIDEExtension(record, extintel.AnalyzeOptions{
+			BlocklistEntry: it.blocklistEntry, FeedHits: it.feedHits,
+			FleetHostCount: total, HasFleetHostCount: true,
+		})
+	} else {
+		result = analyzeExtension(record, extintel.AnalyzeOptions{
+			BlocklistEntry: it.blocklistEntry, FeedHits: it.feedHits,
+			FleetHostCount: total, HasFleetHostCount: true,
+		})
+	}
+	if truthy(record["kind"]) {
+		result["kind"] = record["kind"]
+	}
+	out.result = result
 	return out
 }
 
@@ -886,7 +922,7 @@ func scoreItem(ctx context.Context, it *workItem, cacheDir string, total int,
 // ---------------------------------------------------------------------------
 
 const writeSet = `
-        SET s.kind = 'browser_extension',
+        SET s.kind = coalesce(row.kind, s.kind, 'browser_extension'),
             s.extension_key = coalesce(s.extension_key, row.key),
             s.risk_score = row.risk_score,
             s.risk_band = row.risk_band,
@@ -898,16 +934,23 @@ const writeSet = `
             s.store_status = row.store_status,
             s.store_url = coalesce(row.store_url, s.store_url),
             s.publisher = coalesce(row.publisher, s.publisher),
+            s.publisher_id = coalesce(row.publisher_id, s.publisher_id),
+            s.publisher_domain = coalesce(row.publisher_domain, s.publisher_domain),
             s.publisher_reputable = row.publisher_reputable,
             s.known_bad = row.known_bad,
             s.install_users = row.install_users,
             s.latest_version = coalesce(row.latest_version, s.latest_version),
             s.display_name = CASE WHEN row.store_name IS NOT NULL
-                                   AND coalesce(s.display_name, '__MSG_') STARTS WITH '__MSG_'
+                                   AND (coalesce(s.display_name, '__MSG_') STARTS WITH '__MSG_'
+                                        OR coalesce(s.kind, '') = 'ide_extension')
                               THEN row.store_name ELSE s.display_name END,
             s.rating = row.rating,
             s.rating_count = row.rating_count,
             s.store_category = row.store_category,
+            s.ide_categories = row.ide_categories,
+            s.ide_tags = row.ide_tags,
+            s.executes_code = row.executes_code,
+            s.extension_kind = row.extension_kind,
             s.manifest_version = row.manifest_version,
             s.permissions = row.permissions,
             s.host_permissions = row.host_permissions,
@@ -932,7 +975,7 @@ const writeSet = `
 const (
 	writeByKey  = "UNWIND $rows AS row MATCH (s:Software {extension_key: row.key})" + writeSet
 	writeByName = "UNWIND $rows AS row MATCH (s:Software {name: row.name}) " +
-		"WHERE s.kind = 'browser_extension' AND coalesce(s.extension_key, row.key) = row.key" + writeSet
+		"WHERE coalesce(s.kind, 'browser_extension') = 'browser_extension' AND coalesce(s.extension_key, row.key) = row.key" + writeSet
 )
 
 func rowFor(key string, result map[string]any, fp string) map[string]any {

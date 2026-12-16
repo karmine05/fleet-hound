@@ -59,7 +59,7 @@ const (
                 MATCH (s:Software)
                 WHERE s.category IS NULL
                   AND any(x IN coalesce(s.sources, []) WHERE x IN $eligible)
-                  AND coalesce(s.kind, '') <> 'browser_extension'
+                  AND coalesce(s.kind, '') <> 'browser_extension' AND coalesce(s.kind, '') <> 'ide_extension'
                   AND (s.last_categorization_attempt_iso IS NULL
                        OR s.last_categorization_attempt_iso < $cutoff_iso)
                 MATCH (s)-[:INSTALLED_ON]->(h:Host)
@@ -87,7 +87,7 @@ const (
 	cypherQueueTotals = `
                 MATCH (s:Software)
                 WITH s, s.category IS NOT NULL AS has_cat,
-                     coalesce(s.kind, '') = 'browser_extension' AS is_ext,
+                     (coalesce(s.kind, '') = 'browser_extension' OR coalesce(s.kind, '') = 'ide_extension') AS is_ext,
                      any(x IN coalesce(s.sources, []) WHERE x IN $eligible) AS eligible
                 WITH count(s) AS total,
                      sum(CASE WHEN has_cat THEN 1 ELSE 0 END) AS categorized,
@@ -98,7 +98,7 @@ const (
 	cypherQueueRows = `
                 MATCH (s:Software)
                 WHERE s.category IS NULL
-                  AND coalesce(s.kind, '') <> 'browser_extension'
+                  AND coalesce(s.kind, '') <> 'browser_extension' AND coalesce(s.kind, '') <> 'ide_extension'
                   AND any(x IN coalesce(s.sources, []) WHERE x IN $eligible)
                 RETURN s.name AS name, coalesce(s.sources, []) AS sources,
                        s.last_categorization_attempt_iso AS attempt`

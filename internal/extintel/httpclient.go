@@ -132,15 +132,15 @@ func (c *HTTPClient) do(ctx context.Context, method, rawURL string, body []byte,
 	if err != nil {
 		return fail(err)
 	}
-	for k, v := range extra {
-		req.Header.Set(k, v)
-	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "*/*")
 	// urllib sends no Accept-Encoding: bodies (and CRX hashes) stay byte-exact.
 	req.Header.Set("Accept-Encoding", "identity")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
 	}
 	client := &http.Client{
 		Transport: sharedTransport,

@@ -13,6 +13,7 @@ import (
 	"github.com/karmine05/fleet-hound/internal/enrich"
 	"github.com/karmine05/fleet-hound/internal/etl"
 	"github.com/karmine05/fleet-hound/internal/extintel"
+	"github.com/karmine05/fleet-hound/internal/remediate"
 	"github.com/karmine05/fleet-hound/internal/server"
 )
 
@@ -56,8 +57,12 @@ func main() {
 		if err := extintel.SelfCheck(); err != nil {
 			fmt.Fprintln(os.Stderr, "selfcheck failed:", err)
 			code = 1
+		} else if err := remediate.SelfCheck(); err != nil {
+			fmt.Fprintln(os.Stderr, "selfcheck failed:", err)
+			code = 1
 		} else {
 			fmt.Println("extension_intel self-check: OK")
+			fmt.Println("remediation self-check: OK")
 		}
 	case "healthcheck":
 		code = server.Healthcheck(ctx, args)

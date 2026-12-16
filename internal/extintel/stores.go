@@ -1253,6 +1253,13 @@ func fetchSafariMetadata(ctx context.Context, bundleID string, client *HTTPClien
 // manifest_for=): dispatch to the anonymous adapter for store. Never fails.
 // For safari, extensionID is the containing app's bundle ID.
 func FetchStoreMetadata(ctx context.Context, store, extensionID string, client *HTTPClient, manifestFor ManifestFor) (out map[string]any) {
+	return FetchStoreMetadataForRecord(ctx, store, extensionID, nil, client, manifestFor)
+}
+
+// FetchStoreMetadataForRecord is FetchStoreMetadata plus the extension record,
+// needed by the JetBrains adapter (its Marketplace lookup matches an installed
+// display name + vendor, while the inventory key is the path leaf).
+func FetchStoreMetadataForRecord(ctx context.Context, store, extensionID string, record map[string]any, client *HTTPClient, manifestFor ManifestFor) (out map[string]any) {
 	store = strings.ToLower(pyStrip(store))
 	extensionID = pyStrip(extensionID)
 	if extensionID == "" {
@@ -1297,6 +1304,15 @@ func FetchStoreMetadata(ctx context.Context, store, extensionID string, client *
 		return meta
 	case "firefox":
 		return fetchAMOMetadata(ctx, extensionID, client, manifestFor)
+	case "vscode":
+		return FetchVSCodeMetadata(ctx, extensionID, client)
+	case "jetbrains":
+		name, vendor := "", ""
+		if record != nil {
+			name = cleanStr(pyOr(record["display_name"], record["name"]))
+			vendor = cleanStr(record["vendor"])
+		}
+		return FetchJetBrainsMetadataFor(ctx, extensionID, name, vendor, client)
 	}
 	return map[string]any{"store": store, "status": "unknown",
 		"error": "no anonymous metadata adapter for store '" + store + "'"}

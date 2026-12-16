@@ -227,6 +227,7 @@ func SelfCheck() (err error) {
 	ctx := context.Background()
 	selfCheckPublishers(ctx)
 	selfCheckChrome(ctx)
+	selfCheckIDE(ctx)
 	return nil
 }
 
@@ -928,4 +929,236 @@ func selfCheckOpera(ctx context.Context) {
 	check(hasSignal(weakR, "weak-csp") && weakR["capability_score"].(int64) >= 15, "weak %v", weakR)
 	dnr, _ := capability(set("declarativeNetRequestWithHostAccess"), strSet{}, strSet{}, strSet{}, nil, nil)
 	check(dnr > 0, "declarativeNetRequestWithHostAccess")
+}
+
+// selfCheckIDE covers every IDE extension source Fleet exposes: the VS Code
+// family (all editions osquery scans), JetBrains plugins and Atom packages,
+// including marketplace metadata adapters, identity keys and risk scoring.
+func selfCheckIDE(ctx context.Context) {
+	pubs := []any{
+		map[string]any{"name": "Microsoft", "match_names": []any{"Microsoft"}, "added_at": "2026-10-26T00:00:00Z",
+			"vscode_domains": []any{"microsoft.com"}},
+	}
+	tmp, err := os.CreateTemp("", "known_publishers_ide-*.json")
+	if err != nil {
+		panic(err)
+	}
+	tmp.Close()
+	defer os.Remove(tmp.Name())
+	writeJSONFile(tmp.Name(), map[string]any{"publishers": pubs})
+	os.Setenv("KNOWN_PUBLISHERS_FILE", tmp.Name())
+
+	// ---- identity: every VS Code-family edition ----
+	cases := map[string]string{
+		"/home/u/.vscode/extensions/a.b-1":                   "vscode",
+		"/home/u/.vscode-server/extensions/a.b-1":            "vscode",
+		"/Users/u/.vscode-insiders/extensions/a.b-1":         "vscode_insiders",
+		"/Users/u/.vscode-server-insiders/extensions/a.b-1":  "vscode_insiders",
+		"/home/u/.vscode-oss/extensions/a.b-1":               "vscodium",
+		"/home/u/.vscodium-server/extensions/a.b-1":          "vscodium",
+		"/home/u/.vscodium-insiders/extensions/a.b-1":        "vscodium_insiders",
+		"/home/u/.vscodium-server-insiders/extensions/a.b-1": "vscodium_insiders",
+		"/Users/u/.cursor/extensions/a.b-1":                  "cursor",
+		"/Users/u/.cursor-server/extensions/a.b-1":           "cursor",
+		"/Users/u/.windsurf/extensions/a.b-1":                "windsurf",
+		"/Users/u/.windsurf-server/extensions/a.b-1":         "windsurf",
+		"/Users/u/.devin/extensions/a.b-1":                   "windsurf",
+		"/home/u/.trae/extensions/a.b-1":                     "trae",
+		"/home/u/.trae-server/extensions/a.b-1":              "trae",
+		"/home/u/.antigravity/extensions/a.b-1":              "antigravity",
+		"/home/u/.antigravity-ide/extensions/a.b-1":          "antigravity",
+		"/home/u/.antigravity-server/extensions/a.b-1":       "antigravity",
+		"/home/u/.local/share/code-server/extensions/a.b-1":  "code_server",
+		`C:\\Users\\u\\.cursor\\extensions\\a.b-1`:           "cursor",
+	}
+	for path, want := range cases {
+		id := DeriveExtensionIdentity(map[string]any{
+			"source": "vscode_extensions", "name": "MS-AzureTools.VSCode-Docker",
+			"installed_paths": []any{path},
+		})
+		check(id != nil && id["kind"] == "ide_extension" && id["store"] == "vscode" &&
+			id["extension_id"] == "ms-azuretools.vscode-docker" &&
+			id["extension_key"] == "ext:vscode:ms-azuretools.vscode-docker" &&
+			id["extension_for"] == want, "vscode identity %s -> %v", path, id)
+	}
+	ed := DeriveExtensionIdentity(map[string]any{
+		"source": "vscode_extensions", "name": "github.copilot",
+		"extension_for": "cursor", "installed_paths": []any{"/Users/u/.cursor/extensions/github.copilot-1"},
+	})
+	check(ed["extension_for"] == "cursor", "Fleet extension_for edition wins %v", ed)
+	bad := DeriveExtensionIdentity(map[string]any{
+		"source": "vscode_extensions", "name": "../../evil path", "vendor": "X",
+		"installed_paths": []any{"/tmp/a.b-1"},
+	})
+	check(bad["extension_id"] == nil && strings.HasPrefix(bad["extension_key"].(string), "ext:vscode:name:") &&
+		bad["kind"] == "ide_extension", "invalid vscode id falls back to hash key %v", bad)
+
+	// ---- identity: JetBrains folder/jar + Atom package ----
+	jb := DeriveExtensionIdentity(map[string]any{
+		"source": "jetbrains_plugins", "name": "Rainbow Brackets", "vendor": "Zhihao Zhang",
+		"extension_for":   "intellij_idea",
+		"installed_paths": []any{"/Users/u/Library/Application Support/JetBrains/IntelliJIdea2024.3/plugins/rainbow-brackets"},
+	})
+	check(jb["store"] == "jetbrains" && jb["extension_id"] == "rainbow-brackets" &&
+		jb["extension_key"] == "ext:jetbrains:rainbow-brackets" &&
+		jb["extension_for"] == "intellij_idea" && jb["kind"] == "ide_extension", "jetbrains folder %v", jb)
+	jbj := DeriveExtensionIdentity(map[string]any{
+		"source": "jetbrains_plugins", "name": "Some Plugin", "vendor": "Vendor",
+		"installed_paths": []any{"/home/u/.local/share/JetBrains/CLion2024.3/plugins/some-plugin.jar"},
+	})
+	check(jbj["extension_id"] == "some-plugin.jar" && jbj["extension_key"] == "ext:jetbrains:some-plugin.jar", "jetbrains jar %v", jbj)
+	jbHash := DeriveExtensionIdentity(map[string]any{
+		"source": "jetbrains_plugins", "name": "Rainbow Brackets", "vendor": "Zhihao Zhang",
+		"installed_paths": []any{"/home/u/.local/share/JetBrains/CLion2024.3/plugins/weird name!"},
+	})
+	check(strings.HasPrefix(jbHash["extension_key"].(string), "ext:jetbrains:name:"), "jetbrains fallback %v", jbHash)
+	at := DeriveExtensionIdentity(map[string]any{
+		"source": "atom_packages", "name": "Minimap",
+		"installed_paths": []any{"/Users/u/.atom/packages/minimap"},
+	})
+	check(at["store"] == "atom" && at["extension_id"] == "minimap" &&
+		at["extension_key"] == "ext:atom:minimap" && at["extension_for"] == "atom", "atom identity %v", at)
+	check(DeriveExtensionIdentity(map[string]any{"source": "jetbrains_plugins", "name": "x y", "vendor": "v"}) != nil,
+		"jetbrains row without path still gets identity")
+	check(DeriveExtensionIdentity(map[string]any{"source": "debian", "name": "bash"}) == nil, "non-extension row")
+
+	// ---- VS Code Marketplace response parsing ----
+	vsBody := mustJSON(map[string]any{
+		"results": []any{map[string]any{"extensions": []any{map[string]any{
+			"extensionName": "vscode-docker", "displayName": "Docker",
+			"shortDescription": "Makes it easy to build, manage and deploy containerized apps.",
+			"lastUpdated":      "2026-11-01T00:00:00Z", "flags": "public,validated",
+			"publisher": map[string]any{
+				"publisherName": "ms-azuretools", "displayName": "Microsoft",
+				"publisherId": "abc", "domain": "https://microsoft.com/", "isDomainVerified": true,
+			},
+			"categories": []any{"Programming Languages", "Other"},
+			"tags":       []any{"__ext_test", "docker", "Containers"},
+			"statistics": []any{
+				map[string]any{"statisticName": "install", "value": 123456},
+				map[string]any{"statisticName": "averagerating", "value": 4.5},
+				map[string]any{"statisticName": "ratingcount", "value": 120},
+			},
+			"versions": []any{map[string]any{
+				"version": "2.0.0", "lastUpdated": "2026-11-01T00:00:00Z",
+				"properties": []any{
+					map[string]any{"key": "Microsoft.VisualStudio.Code.ExecutesCode", "value": "true"},
+					map[string]any{"key": "Microsoft.VisualStudio.Code.ExtensionKind", "value": "workspace"},
+				},
+			}},
+		}}}},
+	})
+	meta := parseVSCodeMarketplaceResponse("ms-azuretools", "vscode-docker", "ms-azuretools.vscode-docker",
+		resp(200, nil, vsBody, ""))
+	check(meta["status"] == "public" && meta["publisher"] == "Microsoft" &&
+		meta["publisher_domain"] == "microsoft.com" && meta["developer_verified"] == true &&
+		meta["validated"] == true, "vscode meta %v", meta)
+	check(meta["users"] == int64(123456) && meta["rating"] == 4.5 && meta["rating_count"] == int64(120) &&
+		meta["version"] == "2.0.0" && meta["executes_code"] == true &&
+		meta["extension_kind"] == "workspace" && strings.Contains(pyStr(meta["store_url"]), "itemName=ms-azuretools.vscode-docker"),
+		"vscode meta fields %v", meta)
+	check(len(asStringList(meta["tags"])) == 2 && asStringList(meta["tags"])[1] == "containers" &&
+		len(asStringList(meta["categories"])) == 2, "vscode tags/categories %v", meta)
+	check(parseVSCodeMarketplaceResponse("ms-azuretools", "vscode-docker", "ms-azuretools.vscode-docker",
+		resp(200, nil, `{"results":[{"extensions":[]}]}`, ""))["status"] == "not_found", "vscode not_found")
+	mismatch := parseVSCodeMarketplaceResponse("ms-azuretools", "vscode-docker", "ms-azuretools.vscode-docker",
+		resp(200, nil, strings.ReplaceAll(vsBody, `"vscode-docker"`, `"other"`), ""))
+	check(mismatch["status"] == "unknown" && truthy(mismatch["error"]), "vscode mismatch %v", mismatch)
+	down := parseVSCodeMarketplaceResponse("a", "b", "a.b", resp(0, nil, "", "timed out"))
+	check(down["status"] == "unknown" && down["error"] == "timed out", "vscode down %v", down)
+
+	// Open VSX fallback (used when the Microsoft Marketplace has no listing).
+	ov := fetchOpenVSX(ctx, "ms-azuretools.vscode-docker", fakeSeq(resp(200, nil, mustJSON(map[string]any{
+		"namespace": "ms-azuretools", "name": "vscode-docker", "displayName": "Docker",
+		"description": "Containers", "version": "2.0.0", "timestamp": "2026-11-01T00:00:00Z",
+		"namespaceDisplayName": "Microsoft", "verified": true, "downloadCount": 5000,
+		"averageRating": 4.5, "reviewCount": 12, "categories": []any{"Programming Languages"},
+		"tags": []any{"docker"}, "extensionKind": "workspace",
+	}), "")))
+	check(ov["status"] == "public" && ov["resolved_from"] == "openvsx" && ov["publisher"] == "Microsoft" &&
+		ov["users"] == int64(5000) && ov["verified"] == nil && ov["developer_verified"] == true &&
+		strings.Contains(pyStr(ov["store_url"]), "open-vsx.org/extension/ms-azuretools/vscode-docker"), "openvsx %v", ov)
+
+	// ---- JetBrains Marketplace metadata adapter ----
+	jbSearch := mustJSON(map[string]any{"plugins": []any{map[string]any{
+		"id": 10080, "xmlId": "izhangzhihao.rainbow.brackets", "name": "Rainbow Brackets",
+		"preview": "Rainbowify brackets", "downloads": 25462040, "rating": 4.58,
+		"tags": []any{"AI", "Editor"}, "link": "/plugin/10080-rainbow-brackets",
+		"vendor": map[string]any{"name": "Zhihao Zhang", "isVerified": true},
+	}}})
+	jbDetail := mustJSON(map[string]any{
+		"id": 10080, "xmlId": "izhangzhihao.rainbow.brackets", "name": "Rainbow Brackets",
+		"description": "<p>Rainbowify <b>brackets</b></p>", "isBlocked": false, "isHidden": false,
+		"downloads": 25462040, "link": "/plugin/10080-rainbow-brackets",
+		"tags":   []any{map[string]any{"name": "AI"}, map[string]any{"name": "Code Editing"}},
+		"vendor": map[string]any{"id": 725, "name": "izhangzhihao", "publicName": "Zhihao Zhang", "isVerified": true},
+		"urls":   map[string]any{"privacyPolicyUrl": "https://example.com/privacy", "docUrl": "https://example.com/docs"},
+	})
+	jbUpdates := mustJSON([]any{map[string]any{"version": "2.0.1", "cdate": "1797248464000"}})
+	jm := FetchJetBrainsMetadataFor(ctx, "rainbow-brackets", "Rainbow Brackets", "Zhihao Zhang",
+		fakeSeq(resp(200, nil, jbSearch, ""), resp(200, nil, jbDetail, ""), resp(200, nil, jbUpdates, "")))
+	check(jm["status"] == "public" && jm["store"] == "jetbrains" && jm["xml_id"] == "izhangzhihao.rainbow.brackets" &&
+		jm["publisher"] == "Zhihao Zhang" && jm["publisher_id"] == "725" && jm["developer_verified"] == true &&
+		jm["description"] == "Rainbowify brackets" && jm["users"] == int64(25462040), "jetbrains meta %v", jm)
+	check(jm["rating"] == 4.6 && jm["version"] == "2.0.1" && jm["privacy_policy_url"] == "https://example.com/privacy" &&
+		jm["developer_website"] == "https://example.com/docs" && jm["store_url"] == "https://plugins.jetbrains.com/plugin/10080-rainbow-brackets",
+		"jetbrains meta fields %v", jm)
+	check(len(asStringList(jm["tags"])) == 2 && asStringList(jm["categories"])[0] == "ai", "jetbrains tags %v", jm)
+	// No exact normalized name match must not lend another plugin's identity.
+	jbm := FetchJetBrainsMetadataFor(ctx, "x", "Rainbow Brackets", "",
+		fakeSeq(resp(200, nil, strings.ReplaceAll(jbSearch, "Rainbow Brackets", "Rainbow Something"), ""), resp(200, nil, "{}", ""), resp(200, nil, "[]", "")))
+	check(jbm["status"] == "not_found", "jetbrains fuzzy name mismatch %v", jbm)
+	jbBlocked := FetchJetBrainsMetadataFor(ctx, "x", "Rainbow Brackets", "",
+		fakeSeq(resp(200, nil, jbSearch, ""), resp(200, nil, strings.ReplaceAll(jbDetail, `"isBlocked":false`, `"isBlocked":true`), ""), resp(200, nil, jbUpdates, "")))
+	check(jbBlocked["status"] == "removed", "jetbrains blocked status %v", jbBlocked)
+
+	// ---- IDE scoring: domain trust requires a verified store path ----
+	rec := map[string]any{
+		"kind": "ide_extension", "store": "vscode", "extension_id": "ms-azuretools.vscode-docker",
+		"name": "ext:vscode:ms-azuretools.vscode-docker", "display_name": "Docker",
+		"host_count": int64(3), "versions": []any{"2.0.0"},
+		"installs":   []any{map[string]any{"path": "/home/ubuntu/.vscode-server/extensions/ms-azuretools.vscode-docker-2.0.0", "platform": "ubuntu"}},
+		"store_meta": meta,
+	}
+	res := AnalyzeIDEExtension(rec, AnalyzeOptions{FleetHostCount: 20, HasFleetHostCount: true})
+	check(res["publisher_reputable"] == true && hasSignal(res, "reputable-publisher") &&
+		res["store_status"] == "public" && res["executes_code"] == true &&
+		res["store_category"] == "Programming Languages" && res["kind"] == nil, "ide analyze %v", res)
+	check(hasSignal(res, "ide-ai-capability") == false, "docker not AI: %v", res["risk_signals"])
+	recSideload := copyMap(rec)
+	recSideload["installs"] = []any{"/tmp/unpacked/ms-azuretools.vscode-docker"}
+	resSide := AnalyzeIDEExtension(recSideload, AnalyzeOptions{})
+	check(resSide["publisher_reputable"] == false && hasSignal(resSide, "not-store-install"), "ide sideload %v", resSide)
+	// AI/agent + remote capability signals are derived from categories/tags.
+	aiMeta := map[string]any{"store": "vscode", "status": "public", "developer_verified": false,
+		"categories": []any{"AI", "Chat"}, "tags": []any{"mcp", "remote-ssh", "database"}}
+	aiRes := AnalyzeIDEExtension(map[string]any{
+		"store": "vscode", "extension_id": "acme.agent", "display_name": "Acme Agent",
+		"host_count": int64(1), "versions": []any{"1.0.0"},
+		"installs": []any{"/home/u/.vscode/extensions/acme.agent-1.0.0"}, "store_meta": aiMeta,
+	}, AnalyzeOptions{})
+	check(hasSignal(aiRes, "ide-ai-capability") && hasSignal(aiRes, "ide-remote-capability") &&
+		hasSignal(aiRes, "ide-data-access-capability") && aiRes["capability_score"].(int64) > 35, "ide capabilities %v", aiRes)
+	jbRes := AnalyzeIDEExtension(map[string]any{
+		"store": "jetbrains", "extension_id": "rainbow-brackets", "display_name": "Rainbow Brackets",
+		"host_count": int64(2), "versions": []any{"2.0.1"},
+		"installs":   []any{"/home/u/.local/share/JetBrains/IntelliJIdea2024.3/plugins/rainbow-brackets"},
+		"store_meta": jm,
+	}, AnalyzeOptions{})
+	check(jbRes["store_status"] == "public" && jbRes["developer_verified"] == true &&
+		jbRes["store_url"] == "https://plugins.jetbrains.com/plugin/10080-rainbow-brackets" &&
+		hasSignal(jbRes, "store-listed"), "jetbrains analyze %v", jbRes)
+	jbRemoved := AnalyzeIDEExtension(map[string]any{
+		"store": "jetbrains", "extension_id": "rainbow-brackets", "display_name": "Rainbow Brackets",
+		"host_count": int64(1), "store_meta": jbBlocked,
+	}, AnalyzeOptions{})
+	check(jbRemoved["store_status"] == "removed" && jbRemoved["risk_score"].(int64) >= 60 &&
+		hasSignal(jbRemoved, "removed-from-store"), "jetbrains removed %v", jbRemoved)
+	atomRes := AnalyzeIDEExtension(map[string]any{
+		"store": "atom", "extension_id": "minimap", "display_name": "minimap",
+		"host_count": int64(1), "versions": []any{"2.0.0"},
+		"store_meta": map[string]any{"store": "atom", "status": "unknown", "error": "no anonymous metadata adapter for store 'atom'"},
+	}, AnalyzeOptions{})
+	check(atomRes["store_status"] == "unknown" && hasSignal(atomRes, "store-status-unknown") &&
+		atomRes["intel_error"] == "no anonymous metadata adapter for store 'atom'", "atom analyze %v", atomRes)
 }
